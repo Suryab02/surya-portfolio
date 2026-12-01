@@ -1,4 +1,7 @@
 {
   "cleanUrls": true,
-  "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }]
+  "rewrites": [
+    { "source": "/flight-shadows", "destination": "/flight-shadows/index.html" },
+    { "source": "/((?!api/).*)", "destination": "/index.html" }
+  ]
 }
