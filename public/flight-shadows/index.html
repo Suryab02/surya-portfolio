@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flight Shadows</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+  body.running { cursor: none; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  #status { position: fixed; left: 12px; bottom: 10px; font: 12px system-ui, sans-serif;
+            color: rgba(80, 60, 30, .55); pointer-events: none; }
+  #setup { position: fixed; inset: 0; display: none; place-items: center; padding: 16px;
+           background: rgba(20, 14, 8, .55); font: 15px/1.45 system-ui, sans-serif; color: #2b2015; }
+  #setup.open { display: grid; }
+  #setup .card { background: #fff7e8; border-radius: 14px; padding: 22px; width: min(420px, 100%);
+                 box-shadow: 0 20px 60px rgba(0,0,0,.35); box-sizing: border-box; }
+  #setup h1 { font-size: 20px; margin: 0 0 4px; }
+  #setup p { margin: 0 0 14px; color: #6b5a45; font-size: 13.5px; }
+  #setup label { display: block; font-size: 12.5px; color: #6b5a45; margin: 10px 0 3px; }
+  #setup input, #setup select { width: 100%; box-sizing: border-box; padding: 9px 10px; font: inherit;
+                 border: 1px solid #d9c6a5; border-radius: 8px; background: #fff; }
+  #setup .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  #setup .btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  #setup button { font: inherit; padding: 9px 14px; border-radius: 8px; border: 1px solid #c9a46b;
+                  background: #fff; color: #2b2015; cursor: pointer; }
+  #setup button.primary { background: #2b2015; color: #fff7e8; border-color: #2b2015; }
+  #setup .hint { font-size: 12px; color: #8a775e; margin-top: 12px; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="status"></div>
+
+<div id="setup">
+  <form class="card" id="setupForm">
+    <h1>Flight Shadows ✈️</h1>
+    <p>Real planes flying over you, cast as soft shadows on your wall or ceiling.</p>
+    <button type="button" id="geo">📍 Use my location</button>
+    <div class="row">
+      <div><label for="lat">Latitude</label><input id="lat" inputmode="decimal" placeholder="17.4399"></div>
+      <div><label for="lon">Longitude</label><input id="lon" inputmode="decimal" placeholder="78.4983"></div>
+    </div>
+    <div class="row">
+      <div><label for="r">Radius (km)</label><input id="r" inputmode="numeric" value="20"></div>
+      <div><label for="surface">Projecting on</label>
+        <select id="surface"><option value="ceiling">Ceiling</option><option value="wall">Wall / screen</option></select></div>
+    </div>
+    <div class="btns">
+      <button class="primary" type="submit">Start</button>
+      <button type="button" id="demoBtn">Try demo</button>
+    </div>
+    <div class="hint">Double-click or double-tap anywhere to come back here.<br>
+      Tip: right-click your house in Google Maps to copy its coordinates.</div>
+  </form>
+</div>
+
+<script>
+/*
+  Settings come from the URL first, then from what you saved in the setup screen.
+  URL options:
+    ?lat=17.44&lon=78.50   your home location
+    &r=20                  radius in km (small = only planes right above you)
+    &mirror=1              flip east/west - use for a CEILING
+    &rotate=90             rotate so directions match your room
+    &labels=1              show callsign + altitude
+    &grid=1                show home marker + radius ring (for aligning)
+    &theme=sun|dusk|dark   background light colour
+    &size=1.0              scale all shadows
+    &demo=1                fake planes, no internet data needed
+*/
+const params = new URLSearchParams(location.search);
+let saved = {};
+try { saved = JSON.parse(localStorage.getItem("flightShadows") || "{}"); } catch {}
+const pick = (k, d) => params.has(k) ? params.get(k) : (saved[k] ?? d);
+
+const OPT = {
+  lat: parseFloat(pick("lat", NaN)),
+  lon: parseFloat(pick("lon", NaN)),
+  r: parseFloat(pick("r", 20)),
+  mirror: String(pick("mirror", "0")) === "1",
+  rotate: parseFloat(pick("rotate", 0)),
+  labels: String(pick("labels", "0")) === "1",
+  grid: String(pick("grid", "0")) === "1",
+  theme: pick("theme", "sun"),
+  size: parseFloat(pick("size", 1)),
+  demo: String(pick("demo", "0")) === "1",
+};
+const THEMES = {
+  sun:  { inner: "#fff4dc", outer: "#e8c58f", shadow: "20,14,8",  text: "60,40,20" },
+  dusk: { inner: "#ffd2a8", outer: "#b9607a", shadow: "35,10,30", text: "60,20,40" },
+  dark: { inner: "#2a2f3a", outer: "#0b0d12", shadow: "0,0,0",    text: "160,170,190" },
+};
+const theme = THEMES[OPT.theme] || THEMES.sun;
+
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+const statusEl = document.getElementById("status");
+const setupEl = document.getElementById("setup");
+let W, H;
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  W = innerWidth; H = innerHeight;
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+addEventListener("resize", resize); resize();
+
+let home = null;              // {lat, lon, radius_km}
+const planes = new Map();     // id -> tracked plane
+let pollTimer = null;
+
+// ---------- setup screen
+const $ = (id) => document.getElementById(id);
+function openSetup() {
+  $("lat").value = Number.isFinite(OPT.lat) ? OPT.lat : "";
+  $("lon").value = Number.isFinite(OPT.lon) ? OPT.lon : "";
+  $("r").value = OPT.r;
+  const hasMirror = params.has("mirror") || "mirror" in saved;
+  $("surface").value = OPT.mirror || !hasMirror ? "ceiling" : "wall";
+  setupEl.classList.add("open"); document.body.classList.remove("running");
+}
+function save(extra) {
+  Object.assign(saved, extra);
+  try { localStorage.setItem("flightShadows", JSON.stringify(saved)); } catch {}
+}
+$("geo").onclick = () => {
+  if (!navigator.geolocation) return alert("Location isn't available in this browser.");
+  $("geo").textContent = "📍 Finding you…";
+  navigator.geolocation.getCurrentPosition(
+    (p) => { $("lat").value = p.coords.latitude.toFixed(4); $("lon").value = p.coords.longitude.toFixed(4);
+             $("geo").textContent = "📍 Got it"; },
+    () => { $("geo").textContent = "📍 Use my location"; alert("Couldn't get your location - type it in instead."); },
+    { timeout: 10000 });
+};
+$("setupForm").onsubmit = (e) => {
+  e.preventDefault();
+  const lat = parseFloat($("lat").value), lon = parseFloat($("lon").value);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return alert("Enter your latitude and longitude, or use your location.");
+  const r = Math.min(100, Math.max(2, parseFloat($("r").value) || 20));
+  const mirror = $("surface").value === "ceiling" ? "1" : "0";
+  save({ lat, lon, r, mirror, demo: "0" });
+  Object.assign(OPT, { lat, lon, r, mirror: mirror === "1", demo: false });
+  start();
+};
+$("demoBtn").onclick = () => {
+  const lat = parseFloat($("lat").value), lon = parseFloat($("lon").value);
+  Object.assign(OPT, { demo: true, lat: Number.isFinite(lat) ? lat : 17.4399,
+                       lon: Number.isFinite(lon) ? lon : 78.4983 });
+  start();
+};
+addEventListener("dblclick", openSetup);
+
+// ---------- geometry: lat/lon -> km east/north of home -> screen px
+function toKm(lat, lon) {
+  return { x: (lon - home.lon) * 111.32 * Math.cos(home.lat * Math.PI / 180),
+           y: (lat - home.lat) * 110.574 };
+}
+function orient(x, y) {
+  if (OPT.mirror) x = -x;
+  const r = -OPT.rotate * Math.PI / 180;
+  return { x: x * Math.cos(r) - y * Math.sin(r), y: x * Math.sin(r) + y * Math.cos(r) };
+}
+function toScreen(xKm, yKm) {
+  const o = orient(xKm, yKm), s = (Math.min(W, H) / 2) / home.radius_km;
+  return { x: W / 2 + o.x * s, y: H / 2 - o.y * s };
+}
+
+// ---------- data
+const demo = {
+  list: [],
+  spawn(headStart) {
+    const b = Math.random() * 360, d = home.radius_km * 1.1;
+    const alt = [900, 1800, 3500, 6000, 9000, 11000][Math.floor(Math.random() * 6)];
+    const speed = 90 + alt / 60;
+    this.list.push({
+      id: "demo" + Math.random().toString(16).slice(2, 8),
+      callsign: ["AIC", "IGO", "AKJ", "UAE", "QTR", "SIA"][Math.floor(Math.random() * 6)] + (100 + Math.floor(Math.random() * 900)),
+      lat: home.lat + d * Math.cos(b * Math.PI / 180) / 110.574,
+      lon: home.lon + d * Math.sin(b * Math.PI / 180) / (111.32 * Math.cos(home.lat * Math.PI / 180)),
+      alt_m: alt, speed_ms: speed, track: (b + 180 + (Math.random() - .5) * 70) % 360,
+      t: Date.now() / 1000 - (headStart || 0) * 1000 / speed,
+    });
+  },
+  get() {
+    if (!this.list.length) for (let i = 0; i < 3; i++) this.spawn(home.radius_km * (0.5 + Math.random()));
+    const now = Date.now() / 1000;
+    this.list = this.list.filter((p) => {
+      const km = p.speed_ms * (now - p.t) / 1000, start = toKm(p.lat, p.lon);
+      const x = start.x + km * Math.sin(p.track * Math.PI / 180), y = start.y + km * Math.cos(p.track * Math.PI / 180);
+      return Math.hypot(x, y) < home.radius_km * 1.3;
+    });
+    if (this.list.length < 3 && Math.random() < 0.3) this.spawn(0);
+    return { aircraft: this.list.map((p) => ({ ...p })), error: null };
+  },
+};
+
+async function poll() {
+  try {
+    const d = OPT.demo ? demo.get() : await (await fetch(
+      `/api/aircraft?lat=${home.lat.toFixed(3)}&lon=${home.lon.toFixed(3)}&r=${home.radius_km}`,
+      { cache: "no-store" })).json();
+    const seen = Date.now() / 1000;
+    for (const a of d.aircraft) {
+      let p = planes.get(a.id);
+      if (!p) { p = { dispX: null, dispY: null, dispHdg: a.track, alpha: 0 }; planes.set(a.id, p); }
+      Object.assign(p, a, { lastSeen: seen });
+    }
+    statusEl.textContent = OPT.demo ? "demo mode" : d.error ? `data error: ${d.error}` :
+      d.aircraft.length ? "" : "no planes nearby right now";
+  } catch (e) {
+    statusEl.textContent = "can't reach the server";
+  }
+}
+
+function start() {
+  home = { lat: OPT.lat, lon: OPT.lon, radius_km: OPT.r };
+  planes.clear(); demo.list = [];
+  setupEl.classList.remove("open"); document.body.classList.add("running");
+  clearInterval(pollTimer); poll(); pollTimer = setInterval(poll, OPT.demo ? 1000 : 3000);
+}
+
+// ---------- airliner silhouette, nose pointing up, ~2 units long
+function airliner(c) {
+  c.beginPath();
+  c.ellipse(0, 0, 0.075, 1, 0, 0, Math.PI * 2);                 // fuselage
+  for (const s of [1, -1]) {
+    c.moveTo(0.05 * s, -0.18);                                  // main wing
+    c.lineTo(0.98 * s, 0.30); c.lineTo(0.98 * s, 0.40); c.lineTo(0.05 * s, 0.14);
+    c.moveTo(0.04 * s, 0.70);                                   // tailplane
+    c.lineTo(0.38 * s, 0.93); c.lineTo(0.38 * s, 1.0); c.lineTo(0.04 * s, 0.92);
+  }
+  c.fill();
+  c.beginPath();                                                // engines
+  for (const s of [1, -1]) c.ellipse(0.36 * s, 0.0, 0.05, 0.16, 0, 0, Math.PI * 2);
+  c.fill();
+}
+
+// ---------- render loop
+let lastFrame = performance.now();
+function frame(nowMs) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.1, (nowMs - lastFrame) / 1000); lastFrame = nowMs;
+  const now = Date.now() / 1000;
+
+  const g = ctx.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, Math.hypot(W, H) / 1.6);
+  g.addColorStop(0, theme.inner); g.addColorStop(1, theme.outer);
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  if (!home) return;
+
+  if (OPT.grid) {
+    ctx.strokeStyle = `rgba(${theme.text},.35)`; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(W / 2, H / 2, Math.min(W, H) / 2 - 1, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(W / 2, H / 2, 6, 0, Math.PI * 2); ctx.stroke();
+    const n = toScreen(0, home.radius_km * 0.9);
+    ctx.fillStyle = `rgba(${theme.text},.6)`; ctx.font = "16px system-ui";
+    ctx.textAlign = "center"; ctx.fillText("N", n.x, n.y);
+  }
+
+  const list = [...planes.values()].sort((a, b) => b.alt_m - a.alt_m); // high first
+  for (const p of list) {
+    // dead-reckon from the last known position (max 60 s) so motion is smooth
+    const age = Math.min(60, Math.max(0, now - p.t));
+    const dKm = p.speed_ms * age / 1000, tr = p.track * Math.PI / 180;
+    const km = toKm(p.lat, p.lon);
+    const tx = km.x + dKm * Math.sin(tr), ty = km.y + dKm * Math.cos(tr);
+    if (p.dispX === null) { p.dispX = tx; p.dispY = ty; }
+    const k = Math.min(1, dt * 2.5);
+    p.dispX += (tx - p.dispX) * k; p.dispY += (ty - p.dispY) * k;
+    p.dispHdg += (((p.track - p.dispHdg + 540) % 360) - 180) * k;
+
+    const dist = Math.hypot(p.dispX, p.dispY);
+    const edge = Math.max(0, Math.min(1, (home.radius_km * 1.15 - dist) / (home.radius_km * 0.25)));
+    const stale = now - p.lastSeen > 45;
+    p.alpha += ((stale ? 0 : edge) - p.alpha) * Math.min(1, dt * 1.5);
+    if (stale && p.alpha < 0.01) { planes.delete(p.id); continue; }
+    if (p.alpha < 0.01) continue;
+
+    // lower = bigger, darker, sharper; higher = smaller, fainter, blurrier
+    const h = Math.max(0, Math.min(1, p.alt_m / 12000));
+    const size = Math.min(W, H) * 0.075 * OPT.size * (1.25 - 0.65 * h);
+    const s = toScreen(p.dispX, p.dispY);
+    const hr = p.dispHdg * Math.PI / 180;
+    const d = orient(Math.sin(hr), Math.cos(hr));
+
+    ctx.save();
+    ctx.translate(s.x, s.y); ctx.rotate(Math.atan2(d.x, d.y)); ctx.scale(size, size);
+    ctx.filter = `blur(${1.5 + h * 9}px)`;
+    ctx.fillStyle = `rgba(${theme.shadow},${(0.8 - 0.4 * h) * p.alpha})`;
+    airliner(ctx);
+    ctx.restore();
+
+    if (OPT.labels) {
+      ctx.filter = "none";
+      ctx.fillStyle = `rgba(${theme.text},${0.55 * p.alpha})`;
+      ctx.font = "13px system-ui"; ctx.textAlign = "left";
+      ctx.fillText(`${p.callsign || p.id}  ${Math.round(p.alt_m * 3.28084 / 100) * 100} ft`,
+                   s.x + size * 1.1, s.y + size * 1.1);
+    }
+  }
+  ctx.filter = "none";
+}
+
+if (OPT.demo && !Number.isFinite(OPT.lat)) { OPT.lat = 17.4399; OPT.lon = 78.4983; }
+if (Number.isFinite(OPT.lat) && Number.isFinite(OPT.lon)) start(); else openSetup();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
