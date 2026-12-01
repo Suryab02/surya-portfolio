@@ -10,6 +10,9 @@ import Experience from "./components/sections/Experience";
 import Contact from "./components/sections/Contact";
 import Writing from "./components/sections/Writing";
 import PageMeta, { SITE_URL } from "./components/PageMeta";
+import { usePrototypeVariant } from "./prototype-home/variants";
+import PrototypeSwitcher from "./prototype-home/PrototypeSwitcher";
+import "./prototype-home/prototype-home.css";
 
 const BlogPostPage = lazy(() => import("./pages/BlogPostPage"));
 const WritingIndexPage = lazy(() => import("./pages/WritingIndexPage"));
@@ -89,6 +92,22 @@ const PERSON_SCHEMA = {
 };
 
 function Portfolio() {
+  // PROTOTYPE (throwaway): ?variant=a|b|c swaps in a homepage design variant
+  // on preview deploys and localhost only. Never merge this into main.
+  const { variant, mounted } = usePrototypeVariant();
+  if (variant.Component) {
+    const Variant = variant.Component;
+    return (
+      <>
+        <PageMeta
+          title={`${personalInfo.name} — ${personalInfo.title} at ${personalInfo.company}`}
+          description={personalInfo.tagline}
+        />
+        <Variant />
+        <PrototypeSwitcher current={variant} mounted={mounted} />
+      </>
+    );
+  }
   return (
     <main className="site-main">
       <PageMeta
@@ -102,6 +121,7 @@ function Portfolio() {
       <About />
       <Writing />
       <Contact />
+      <PrototypeSwitcher current={variant} mounted={mounted} />
     </main>
   );
 }
