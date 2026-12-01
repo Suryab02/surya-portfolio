@@ -134,7 +134,8 @@
       Planes flying over this location appear on the ceiling, lower ones larger.
       During a thunderstorm the ceiling darkens and flashes from the storm's direction.
       Double-click anywhere to return here.<br>
-      Planes: <a href="https://airplanes.live" target="_blank" rel="noopener">airplanes.live</a> ·
+      Planes: <a href="https://adsb.lol" target="_blank" rel="noopener">adsb.lol</a> (ODbL) and
+      <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a> ·
       Weather: <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo.com</a> (CC BY 4.0)
     </div>
   </form>
@@ -210,6 +211,10 @@ function resize() {
 addEventListener("resize", resize); resize();
 
 let home = null;
+// The free plane-data source allows about 500 requests a day, so poll slowly and
+// extrapolate each plane's motion in between. Hidden tabs don't poll at all.
+const POLL_MS = 20000;
+document.addEventListener("visibilitychange", () => { if (!document.hidden && home && !OPT.demo) poll(); });
 const planes = new Map();
 let pollTimer = null, stormTimer = null, planeStatus = "", stormStatus = "";
 
@@ -327,15 +332,17 @@ const demo = {
 async function poll() {
   try {
     const d = OPT.demo ? demo.get() : await (await fetch(
-      `/api/aircraft?lat=${home.lat.toFixed(3)}&lon=${home.lon.toFixed(3)}&r=${home.radius_km}`, { cache: "no-store" })).json();
+      `/api/aircraft?lat=${home.lat.toFixed(2)}&lon=${home.lon.toFixed(2)}&r=${home.radius_km}`)).json();
     const seen = Date.now() / 1000;
     for (const a of d.aircraft) {
       let p = planes.get(a.id);
       if (!p) { p = { dispX: null, dispY: null, dispHdg: a.track, alpha: 0 }; planes.set(a.id, p); }
       Object.assign(p, a, { lastSeen: seen });
     }
-    planeStatus = OPT.demo ? "Demo planes" : d.error ? `Plane data unavailable: ${d.error}` :
-      d.aircraft.length ? "" : "No planes nearby right now";
+    planeStatus = OPT.demo ? "Demo planes"
+      : d.stale ? "Showing planes from a few minutes ago; live data is busy"
+      : d.error ? `Plane data unavailable (${d.error})`
+      : d.aircraft.length ? "" : "No planes nearby right now";
   } catch {
     planeStatus = "Can't reach the plane data server";
   }
@@ -464,7 +471,7 @@ function start(fromClick) {
   setupEl.classList.remove("open"); document.body.classList.add("running");
   applyStyle();
   if (fromClick) ensureAudio();
-  clearInterval(pollTimer); poll(); pollTimer = setInterval(poll, OPT.demo ? 1000 : 3000);
+  clearInterval(pollTimer); poll(); pollTimer = setInterval(() => { if (!document.hidden) poll(); }, OPT.demo ? 1000 : POLL_MS);
   clearInterval(stormTimer); pollStorm(); stormTimer = setInterval(pollStorm, 5 * 60 * 1000);
 }
 
@@ -544,7 +551,7 @@ function drawSky(dt, now) {
 function drawPlanes(dt, now) {
   const list = [...planes.values()].sort((a, b) => b.alt_m - a.alt_m);
   for (const p of list) {
-    const age = Math.min(60, Math.max(0, now - p.t));
+    const age = Math.min(120, Math.max(0, now - p.t));
     const dKm = p.speed_ms * age / 1000, tr = p.track * Math.PI / 180;
     const km = toKm(p.lat, p.lon);
     const tx = km.x + dKm * Math.sin(tr), ty = km.y + dKm * Math.cos(tr);
@@ -555,7 +562,7 @@ function drawPlanes(dt, now) {
 
     const dist = Math.hypot(p.dispX, p.dispY);
     const edge = Math.max(0, Math.min(1, (home.radius_km * 1.15 - dist) / (home.radius_km * 0.25)));
-    const stale = now - p.lastSeen > 45;
+    const stale = now - p.lastSeen > 75;
     p.alpha += ((stale ? 0 : edge) - p.alpha) * Math.min(1, dt * 1.5);
     if (stale && p.alpha < 0.01) { planes.delete(p.id); continue; }
     if (p.alpha < 0.01) continue;
