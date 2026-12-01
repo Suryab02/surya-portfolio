@@ -23,6 +23,7 @@
 #include <Preferences.h>
 #include <time.h>
 #include "sky_logic.h"
+#include "sky_state.h"  // data types live here so Arduino's auto-generated prototypes can see them
 
 #define LED_PIN 10
 #define NUM_LEDS 60
@@ -36,7 +37,7 @@ Adafruit_NeoPixel strip(NUM_LEDS, LED_PIN, NEO_GRB + NEO_KHZ800);
 Preferences prefs;
 
 // ---------------------------------------------------------------- settings
-struct Settings { double lat = 17.44, lon = 78.50; float radiusKm = 20, facingDeg = 0; } cfg;
+Settings cfg;
 
 void loadSettings() {
   prefs.begin("skystrip", true);
@@ -58,8 +59,7 @@ void saveSettings() {
 // Written by the network task, read by the LED loop.
 SemaphoreHandle_t lock;
 Plane planes[MAX_PLANES];
-struct Storm { bool overhead = false; bool dir[8] = {}; bool severe = false; } storm;
-struct IssPoint { double t, lat, lon, alt; bool sunlit; };
+Storm storm;
 IssPoint issTrack[10]; int issCount = 0;
 volatile bool online = false;
 
@@ -193,7 +193,6 @@ void networkTask(void*) {
 }
 
 // ---------------------------------------------------------------- lightning scheduler
-struct FlashTrain { double start = -100; float offsets[4]; float amps[4]; int count = 0; float pos; float dim; bool whole; };
 FlashTrain flash;
 double nextStrike = 0;
 

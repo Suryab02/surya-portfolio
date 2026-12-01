@@ -1,7 +1,17 @@
 {
   "cleanUrls": true,
   "rewrites": [
-    { "source": "/flight-shadows", "destination": "/flight-shadows/index.html" },
-    { "source": "/((?!api/).*)", "destination": "/index.html" }
+    {
+      "source": "/flight-shadows",
+      "destination": "/flight-shadows/index.html"
+    },
+    {
+      "source": "/sky-strip",
+      "destination": "/sky-strip/index.html"
+    },
+    {
+      "source": "/((?!api/).*)",
+      "destination": "/index.html"
+    }
   ]
 }
