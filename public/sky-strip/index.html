@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sky Strip Setup</title>
+<meta name="description" content="Install the Sky Strip firmware on an ESP32-C3 and set it up.">
+<script type="module" src="https://unpkg.com/esp-web-tools@10.4.0/dist/web/install-button.js?module"></script>
+<style>
+  /* Swiss: white, Helvetica Neue, International Orange, hairline rules, left-aligned. */
+  :root { --white: #FFFFFF; --ink: #111111; --grey: #6E6E73; --rule: #D9D9DE; --accent: #FF4F00;
+          --sans: "Helvetica Neue", Helvetica, Arial, sans-serif; }
+  html { background: var(--white); }
+  body { margin: 0; background: var(--white); color: var(--ink); font: 16px/1.5 var(--sans); }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 20px 80px; }
+  .masthead { display: flex; justify-content: space-between; align-items: baseline; gap: 12px;
+              border-bottom: 1px solid var(--ink); padding-bottom: 10px; }
+  .masthead h1 { font-size: 15px; margin: 0; }
+  .masthead a { font-size: 13px; color: var(--grey); text-decoration: none; }
+  .lede { font-size: clamp(22px, 4vw, 30px); line-height: 1.2; letter-spacing: -.015em; margin: 28px 0 8px; max-width: 26em; }
+  .sub { color: var(--grey); margin: 0 0 8px; }
+  section.step { display: grid; grid-template-columns: 72px 1fr; gap: 16px; border-top: 1px solid var(--rule); padding: 26px 0; }
+  .num { font-size: 52px; font-weight: 700; line-height: .8; color: var(--accent); letter-spacing: -.04em;
+         font-stretch: condensed; font-variant-numeric: tabular-nums; }
+  h2 { font-size: 18px; margin: 0 0 8px; }
+  p { margin: 0 0 10px; }
+  ol, ul { margin: 0 0 10px; padding-left: 20px; }
+  li { margin: 4px 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 15px; margin: 6px 0 10px; }
+  th, td { text-align: left; padding: 8px 10px 8px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  th { font-weight: 400; color: var(--grey); font-size: 13px; }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; border: 1px solid #999; }
+  .note { color: var(--grey); font-size: 14px; }
+  code { font-family: ui-monospace, Menlo, monospace; font-size: .92em; background: #F2F2F4; padding: 1px 5px; }
+  esp-web-install-button button[slot="activate"], .btn { font: 500 16px var(--sans); padding: 12px 22px; border-radius: 0;
+         cursor: pointer; background: var(--accent); color: var(--white); border: 1px solid var(--accent); }
+  .btn.secondary { background: var(--white); color: var(--ink); border-color: var(--ink); }
+  .coords { display: flex; gap: 24px; flex-wrap: wrap; margin: 10px 0; }
+  .coords b { display: block; font-size: 34px; font-weight: 500; letter-spacing: -.03em; font-variant-numeric: tabular-nums; font-stretch: condensed; }
+  .coords span { color: var(--grey); font-size: 12px; }
+  .warn { color: var(--accent); }
+  [hidden] { display: none !important; }
+  /* until the install script loads, show only the button, not its fallback messages */
+  esp-web-install-button:not(:defined) span[slot] { display: none; }
+  @media (max-width: 520px) { section.step { grid-template-columns: 1fr; gap: 6px; } .num { font-size: 40px; } }
+</style>
+</head>
+<body>
+<main>
+  <div class="masthead"><h1>Sky Strip</h1><a href="/flight-shadows">Flight Shadows</a></div>
+  <p class="lede">An LED strip behind your monitor that lights the wall with planes overhead, nearby lightning and the ISS.</p>
+  <p class="sub">You need an ESP32-C3 SuperMini, a WS2812B 5V strip, a breadboard, a USB-C data cable, and Chrome or Edge on a computer. About 20 minutes.</p>
+
+  <section class="step">
+    <div class="num">1</div>
+    <div>
+      <h2>Connect three wires</h2>
+      <p>Push the ESP32's pins into the breadboard. Then push each strip wire into the same row as its pin.</p>
+      <table>
+        <tr><th>Strip wire (label on the strip)</th><th>ESP32-C3 pin</th></tr>
+        <tr><td><span class="swatch" style="background:#e5484d"></span>5V (usually red)</td><td><b>5V</b></td></tr>
+        <tr><td><span class="swatch" style="background:#ffffff"></span>GND (usually white or black)</td><td><b>GND</b></td></tr>
+        <tr><td><span class="swatch" style="background:#3fb950"></span>DIN, data (usually green)</td><td><b>10</b></td></tr>
+      </table>
+      <p class="note">Use the strip's <b>input</b> end: the arrows printed on the strip point away from it. Wire colours vary by brand; the printed labels are what count.</p>
+    </div>
+  </section>
+
+  <section class="step">
+    <div class="num">2</div>
+    <div>
+      <h2>Install the firmware</h2>
+      <p>Plug the ESP32 into this computer with the USB-C cable, then press Install and pick the port that appears (often <code>USB JTAG/serial debug unit</code>).</p>
+      <esp-web-install-button manifest="manifest.json">
+        <button slot="activate">Install Sky Strip</button>
+        <span slot="unsupported" class="warn">This browser can't talk to USB devices. Open this page in Chrome or Edge (not Safari).</span>
+        <span slot="not-allowed" class="warn">This page must be opened over HTTPS.</span>
+      </esp-web-install-button>
+      <p class="note" style="margin-top:12px">If no port appears or the install fails: unplug, hold the board's <b>BOOT</b> button, plug back in, release, and try again.
+        Your Mac needs no driver for this board.</p>
+    </div>
+  </section>
+
+  <section class="step">
+    <div class="num">3</div>
+    <div>
+      <h2>Set up Wi-Fi and location</h2>
+      <ol>
+        <li>The middle LEDs glow <b>blue</b>: the board is waiting for setup.</li>
+        <li>On your phone or Mac, join the Wi-Fi network <b>Sky-Strip-Setup</b>. A setup page opens; if not, go to <code>192.168.4.1</code>.</li>
+        <li>Tap <b>Configure WiFi</b>, pick your home network, enter its password, and fill in the boxes below.</li>
+        <li>Save. The LEDs flash <b>green</b> when it's connected.</li>
+      </ol>
+      <p><b>Latitude and longitude</b> of your home:</p>
+      <div class="coords" id="coords" hidden>
+        <div><b id="lat"></b><span>Latitude</span></div>
+        <div><b id="lon"></b><span>Longitude</span></div>
+      </div>
+      <button class="btn secondary" id="geo" type="button">Show my location</button>
+      <p class="note" id="geoNote" style="margin-top:8px">Or right-click your home in Google Maps and copy the two numbers.</p>
+      <p style="margin-top:14px"><b>Direction you face at the desk</b>, in degrees: sit facing your monitor, open the Compass app on your phone, and read the number
+        (north 0, east 90, south 180, west 270). This makes planes slide the same way they really fly.</p>
+      <p><b>Radius</b>: 20 km is a good start. Use 40 if few planes pass near you.</p>
+    </div>
+  </section>
+
+  <section class="step">
+    <div class="num">4</div>
+    <div>
+      <h2>Stick it behind the monitor</h2>
+      <ol>
+        <li>Peel the strip's backing and stick it along the back of the monitor, facing the wall, input end on the side where the board sits.</li>
+        <li>Plug the USB-C cable into your extension box or any phone charger. Your computer can be off.</li>
+      </ol>
+      <p class="note">If it doesn't light up from a USB-C to USB-C cable, use a USB-A to USB-C cable instead (some boards need it for power).</p>
+    </div>
+  </section>
+
+  <section class="step">
+    <div class="num">5</div>
+    <div>
+      <h2>Movie mode</h2>
+      <p>Watching something? Switch the strip to a soft, still warm glow with no flashes, or turn it off.</p>
+      <ul>
+        <li>On your phone or computer (same Wi-Fi), open <b>sky-strip.local</b> and tap <b>Sky</b>, <b>Movie</b> or <b>Off</b>. The slider sets the movie glow brightness.</li>
+        <li>Or press the board's <b>BOOT</b> button once to cycle Sky → Movie → Off.</li>
+      </ul>
+      <p class="note">The mode is remembered after a power cut. If sky-strip.local doesn't open (some Android phones), use the board's address from your router's app.</p>
+    </div>
+  </section>
+
+  <section class="step">
+    <div class="num">?</div>
+    <div>
+      <h2>What the lights mean</h2>
+      <table>
+        <tr><td>White glow sliding across</td><td>A plane passing overhead, moving the way it flies. Brighter and tighter = lower.</td></tr>
+        <tr><td>White-blue flashes</td><td>Lightning near you, from the storm's side.</td></tr>
+        <tr><td>Slow amber glow</td><td>The ISS is above the horizon. Pulsing faster = you can see it outside now.</td></tr>
+        <tr><td>Blue in the middle</td><td>Waiting for setup (step 3).</td></tr>
+        <tr><td>One red LED at the left end</td><td>No internet or the data sources are down; it retries by itself.</td></tr>
+      </table>
+      <p class="note">To change Wi-Fi or location later: hold <b>BOOT</b> while plugging in, keep holding until the middle turns red (3 seconds), then repeat step 3.</p>
+      <p class="note">Data: planes from <a href="https://adsb.lol">adsb.lol</a> (ODbL) and <a href="https://adsb.fi">adsb.fi</a>,
+        storms from <a href="https://open-meteo.com">Open-Meteo.com</a> (CC BY 4.0), ISS from <a href="https://wheretheiss.at">wheretheiss.at</a>.
+        Planes are checked every 3 minutes, the free limit for one home connection, and their motion is estimated in between.</p>
+    </div>
+  </section>
+</main>
+<script>
+  document.getElementById("geo").onclick = () => {
+    const note = document.getElementById("geoNote");
+    if (!navigator.geolocation) { note.textContent = "This browser can't share its location. Use Google Maps instead."; return; }
+    note.textContent = "Finding your location";
+    navigator.geolocation.getCurrentPosition((p) => {
+      document.getElementById("lat").textContent = p.coords.latitude.toFixed(4);
+      document.getElementById("lon").textContent = p.coords.longitude.toFixed(4);
+      document.getElementById("coords").hidden = false;
+      note.textContent = "Type these two numbers into the setup page.";
+    }, () => { note.textContent = "Couldn't get your location. Use Google Maps instead."; }, { timeout: 10000 });
+  };
+</script>
+</body>
+</html>
