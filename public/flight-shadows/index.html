@@ -165,6 +165,7 @@
     &style=sun|chart|riso|radar            &size=1.0    scale all planes
     &theme=sun|dusk|dark   colour of the Sunlight style
     &demo=1     fake planes                &storm=demo  fake thunderstorm
+    &iss=0      hide the ISS (Radar)       &iss=demo     preview an ISS pass
     &list=0     hide the flight list       &lightning=0  disable storm layer      &thunder=1   thunder sound (needs a click or
                                                          Chromium --autoplay-policy=no-user-gesture-required)
 */
@@ -444,6 +445,18 @@ function renderFlights() {
     .map((p) => ({ p, dist: Math.hypot(p.dispX, p.dispY) }))
     .sort((a, b) => a.dist - b.dist)
     .slice(0, 5);
+  if (issNow) {
+    const dirs = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"];
+    const li = document.createElement("li");
+    li.style.color = "#FFB000"; li.style.textShadow = "0 0 6px rgba(255,176,0,.6)";
+    const b = document.createElement("b"); b.textContent = "ISS";
+    const route = document.createElement("span"); route.className = "route";
+    route.textContent = `${Math.round(issNow.el)}° above the ${dirs[Math.round(issNow.az / 45) % 8]}`;
+    const small = document.createElement("small");
+    small.textContent = issNow.visible ? "Visible now: look up" : "Not visible to the eye right now (sky too bright or ISS in shadow)";
+    li.append(b, " · International Space Station", route, small);
+    flightsEl.append(li);
+  }
   for (const { p, dist } of list) {
     const r = routeFor(p.callsign), pending = routes.get(p.callsign) === "pending";
     const li = document.createElement("li");
@@ -757,6 +770,77 @@ function drawPlanes(dt, now) {
   ctx.filter = "none";
 }
 
+// ---------------------------------------------------------------- ISS (Radar style)
+// Live position from wheretheiss.at (allows browser requests). The ISS is drawn
+// only while it is above the horizon, placed by its real direction and height
+// in the sky: the radar centre is straight up, the outer ring is the horizon.
+const ISS_MODE = params.get("iss") === "0" ? "off" : params.get("iss") === "demo" ? "demo" : "live";
+const iss = { track: [], fetching: false, nextFetch: 0, demoStart: Date.now() / 1000 };
+function lookAngles(obsLat, obsLon, satLat, satLon, altKm) {
+  const rad = Math.PI / 180, Re = 6371;
+  const ecef = (lat, lon, h) => [(Re + h) * Math.cos(lat * rad) * Math.cos(lon * rad),
+    (Re + h) * Math.cos(lat * rad) * Math.sin(lon * rad), (Re + h) * Math.sin(lat * rad)];
+  const o = ecef(obsLat, obsLon, 0), sp = ecef(satLat, satLon, altKm);
+  const d = [sp[0] - o[0], sp[1] - o[1], sp[2] - o[2]], la = obsLat * rad, lo = obsLon * rad;
+  const e = -Math.sin(lo) * d[0] + Math.cos(lo) * d[1];
+  const n = -Math.sin(la) * Math.cos(lo) * d[0] - Math.sin(la) * Math.sin(lo) * d[1] + Math.cos(la) * d[2];
+  const u = Math.cos(la) * Math.cos(lo) * d[0] + Math.cos(la) * Math.sin(lo) * d[1] + Math.sin(la) * d[2];
+  return { az: (Math.atan2(e, n) / rad + 360) % 360, el: Math.atan2(u, Math.hypot(e, n)) / rad };
+}
+async function fetchIss(now) {
+  if (iss.fetching || now < iss.nextFetch) return;
+  iss.fetching = true;
+  // near Hyderabad: 10 points 6 s apart; far away: 10 points 30 s apart
+  const last = iss.track[iss.track.length - 1];
+  const near = last && lookAngles(home.lat, home.lon, last.lat, last.lon, last.alt).el > -15;
+  const step = near ? 6 : 30, t0 = Math.floor(now);
+  try {
+    const ts = Array.from({ length: 10 }, (_, i) => t0 + i * step).join(",");
+    const r = await fetch(`https://api.wheretheiss.at/v1/satellites/25544/positions?timestamps=${ts}&units=kilometers`);
+    if (r.ok) {
+      iss.track = (await r.json()).map((q) => ({ t: q.timestamp, lat: q.latitude, lon: q.longitude, alt: q.altitude, sunlit: q.visibility === "daylight" }));
+      iss.nextFetch = t0 + step * 8;
+    } else iss.nextFetch = now + 60;
+  } catch { iss.nextFetch = now + 60; }
+  iss.fetching = false;
+}
+function issAt(now) {
+  if (ISS_MODE === "demo") { // a 6-minute pass from south-west to north-east, repeating
+    const ph = ((now - iss.demoStart) % 360) / 360;
+    return { az: 225 + ph * 180, el: 70 * Math.sin(ph * Math.PI) - 2, sunlit: true };
+  }
+  const tr = iss.track;
+  if (tr.length < 2 || now < tr[0].t || now > tr[tr.length - 1].t) return null;
+  let i = 0;
+  while (now > tr[i + 1].t) i++;
+  const a = tr[i], b = tr[i + 1], f = (now - a.t) / (b.t - a.t);
+  let dl = b.lon - a.lon; if (dl > 180) dl -= 360; if (dl < -180) dl += 360;
+  const p = { lat: a.lat + (b.lat - a.lat) * f, lon: a.lon + dl * f, alt: a.alt + (b.alt - a.alt) * f };
+  return { ...lookAngles(home.lat, home.lon, p.lat, p.lon, p.alt), sunlit: a.sunlit };
+}
+let issNow = null;
+function drawIss(now) {
+  if (OPT.style !== "radar" || ISS_MODE === "off" || !home) { issNow = null; return; }
+  if (ISS_MODE === "live") fetchIss(now);
+  const q = issAt(now);
+  issNow = q && q.el > 0 ? q : null;
+  if (!issNow) return;
+  // visible to the eye when the ISS is sunlit and your sky is dark
+  issNow.visible = q.sunlit && sunElevation(home.lat, home.lon, new Date(now * 1000)) < -6;
+  const R = Math.min(W, H) / 2, r = R * (90 - q.el) / 90, rad = Math.PI / 180;
+  const o = orient(Math.sin(q.az * rad), Math.cos(q.az * rad));
+  const x = W / 2 + o.x * r, y = H / 2 - o.y * r, amber = "255,176,0";
+  ctx.save();
+  ctx.shadowColor = `rgb(${amber})`; ctx.shadowBlur = 14;
+  ctx.strokeStyle = `rgb(${amber})`; ctx.fillStyle = `rgb(${amber})`; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(x, y, 9, 0, Math.PI * 2); ctx.stroke();
+  ctx.beginPath(); ctx.arc(x, y, 3.5, 0, Math.PI * 2); ctx.fill();
+  ctx.shadowBlur = 6; ctx.font = `19px ${style().font}`; ctx.textAlign = "left";
+  ctx.fillText(`ISS ${Math.round(q.el)}°`, x + 16, y - 2);
+  if (issNow.visible) ctx.fillText("look up", x + 16, y + 15);
+  ctx.restore();
+}
+
 // ---------------------------------------------------------------- styles
 const ft = (m) => Math.round(m * 3.28084 / 100) * 100;
 const RADAR_PERIOD = 4; // seconds per sweep
@@ -892,6 +976,7 @@ function frame(nowMs) {
   }
   drawSky(dt, now);
   drawOverlay(now);
+  drawIss(now);
   if (OPT.grid) {
     ctx.strokeStyle = `rgba(${theme.text},.35)`; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.arc(W / 2, H / 2, Math.min(W, H) / 2 - 1, 0, Math.PI * 2); ctx.stroke();
