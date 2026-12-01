@@ -7,6 +7,7 @@
     "dev": "vite",
     "validate:content": "node scripts/validate-content.mjs",
     "test": "node --test tests/*.test.js",
+    "test:firmware": "g++ -std=c++17 -Wall -Wextra -o /tmp/test_sky_logic firmware/test/test_sky_logic.cpp && /tmp/test_sky_logic",
     "build": "npm run validate:content && npm run generate:sitemap && npm run generate:feed && vite build && vite build --ssr src/entry-server.jsx --outDir dist-ssr && node scripts/prerender.mjs",
     "lint": "eslint .",
     "preview": "vite preview",

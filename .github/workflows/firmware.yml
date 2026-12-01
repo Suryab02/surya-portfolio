@@ -1,0 +1,70 @@
+name: Build Sky Strip firmware
+
+on:
+  push:
+    paths:
+      - "firmware/**"
+      - ".github/workflows/firmware.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write   # to publish the built firmware as a release asset
+
+concurrency:
+  group: sky-strip-firmware-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Test logic and compile for ESP32-C3
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ESP32_INDEX: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Host tests for the LED logic
+        run: |
+          g++ -std=c++17 -Wall -Wextra -o test_sky_logic firmware/test/test_sky_logic.cpp
+          ./test_sky_logic
+
+      - name: Set up Arduino CLI
+        uses: arduino/setup-arduino-cli@v2
+
+      - name: Install ESP32 core and libraries
+        run: |
+          arduino-cli core update-index --additional-urls "$ESP32_INDEX"
+          arduino-cli core install esp32:esp32@3.0.7 --additional-urls "$ESP32_INDEX"
+          arduino-cli lib install "Adafruit NeoPixel@1.12.3" "WiFiManager@2.0.17" "ArduinoJson@7.2.1"
+
+      - name: Compile
+        run: |
+          arduino-cli compile \
+            --fqbn esp32:esp32:esp32c3:CDCOnBoot=cdc \
+            --additional-urls "$ESP32_INDEX" \
+            --warnings default \
+            --output-dir build \
+            firmware/sky-strip
+          ls -la build
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sky-strip-firmware
+          path: build/*.bin
+
+      - name: Publish merged image as a release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp build/sky-strip.ino.merged.bin sky-strip.merged.bin
+          TAG="sky-strip-firmware"
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --prerelease --target "$GITHUB_SHA" \
+              --title "Sky Strip firmware (latest build)" \
+              --notes "Built automatically from firmware/sky-strip. Flash it from /sky-strip on the site."
+          gh release upload "$TAG" sky-strip.merged.bin --clobber
+          echo "Built from $GITHUB_SHA" > build-info.txt
+          gh release upload "$TAG" build-info.txt --clobber
