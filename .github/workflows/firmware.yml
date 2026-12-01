@@ -35,9 +35,13 @@ jobs:
 
       - name: Install ESP32 core and libraries
         run: |
-          arduino-cli core update-index --additional-urls "$ESP32_INDEX"
-          arduino-cli core install esp32:esp32@3.0.7 --additional-urls "$ESP32_INDEX"
-          arduino-cli lib install "Adafruit NeoPixel@1.12.3" "WiFiManager@2.0.17" "ArduinoJson@7.2.1"
+          # GitHub-hosted downloads occasionally fail mid-install; retry up to 3 times
+          for i in 1 2 3; do
+            arduino-cli core update-index --additional-urls "$ESP32_INDEX" &&
+            arduino-cli core install esp32:esp32@3.0.7 --additional-urls "$ESP32_INDEX" &&
+            arduino-cli lib install "Adafruit NeoPixel@1.12.3" "WiFiManager@2.0.17" "ArduinoJson@7.2.1" && break
+            echo "install attempt $i failed"; [ "$i" = 3 ] && exit 1; sleep 20
+          done
 
       - name: Compile
         run: |
