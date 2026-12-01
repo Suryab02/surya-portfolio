@@ -5,27 +5,70 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Flight Shadows</title>
 <style>
+  /* Setup panel: Swiss. White, Helvetica Neue, one International Orange accent,
+     1px hairline rules, left-aligned; coordinates set as large condensed numerals. */
+  :root {
+    --white: #FFFFFF; --ink: #111111; --grey: #6E6E73; --rule: #D9D9DE;
+    --accent: #FF4F00;
+    --sans: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  }
   html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
   body.running { cursor: none; }
   canvas { display: block; width: 100vw; height: 100vh; }
-  #status { position: fixed; left: 12px; bottom: 10px; font: 12px system-ui, sans-serif;
-            color: rgba(80, 60, 30, .55); pointer-events: none; }
-  #setup { position: fixed; inset: 0; display: none; place-items: center; padding: 16px;
-           background: rgba(20, 14, 8, .55); font: 15px/1.45 system-ui, sans-serif; color: #2b2015; }
-  #setup.open { display: grid; }
-  #setup .card { background: #fff7e8; border-radius: 14px; padding: 22px; width: min(420px, 100%);
-                 box-shadow: 0 20px 60px rgba(0,0,0,.35); box-sizing: border-box; }
-  #setup h1 { font-size: 20px; margin: 0 0 4px; }
-  #setup p { margin: 0 0 14px; color: #6b5a45; font-size: 13.5px; }
-  #setup label { display: block; font-size: 12.5px; color: #6b5a45; margin: 10px 0 3px; }
-  #setup input, #setup select { width: 100%; box-sizing: border-box; padding: 9px 10px; font: inherit;
-                 border: 1px solid #d9c6a5; border-radius: 8px; background: #fff; }
-  #setup .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-  #setup .btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
-  #setup button { font: inherit; padding: 9px 14px; border-radius: 8px; border: 1px solid #c9a46b;
-                  background: #fff; color: #2b2015; cursor: pointer; }
-  #setup button.primary { background: #2b2015; color: #fff7e8; border-color: #2b2015; }
-  #setup .hint { font-size: 12px; color: #8a775e; margin-top: 12px; }
+  #status { position: fixed; left: 16px; bottom: 12px; font: 12px/1.3 var(--sans);
+            letter-spacing: .01em; color: rgba(70, 60, 50, .6); pointer-events: none; }
+
+  #setup { position: fixed; inset: 0; display: none; align-items: center; justify-content: flex-start;
+           padding: 16px; background: rgba(0, 0, 0, .45); font-family: var(--sans); color: var(--ink); }
+  #setup.open { display: flex; }
+  .panel { background: var(--white); width: min(560px, 100%); max-height: 100%; overflow-y: auto;
+           box-sizing: border-box; padding: 28px 28px 22px; }
+  @media (min-width: 760px) { .panel { margin-left: clamp(0px, 6vw, 96px); } }
+  .masthead { display: grid; grid-template-columns: 1fr auto; align-items: baseline;
+              border-bottom: 1px solid var(--ink); padding-bottom: 10px; }
+  .masthead h1 { font-size: 15px; font-weight: 700; margin: 0; letter-spacing: -.005em; }
+  .masthead a { font-size: 12px; color: var(--grey); text-decoration: none; }
+  .masthead a:hover { color: var(--accent); }
+
+  .coords { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid var(--rule); }
+  .coord { padding: 18px 0 14px; }
+  .coord + .coord { border-left: 1px solid var(--rule); padding-left: 16px; }
+  .coord .num { display: block; font-size: clamp(34px, 9vw, 52px); font-weight: 500; line-height: 1;
+                font-stretch: condensed; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+  .coord .num.empty { color: var(--rule); }
+  .coord .cap { display: block; font-size: 11px; color: var(--grey); margin-top: 8px; }
+
+  .grid { display: grid; grid-template-columns: 1fr 1fr; column-gap: 16px; }
+  .field { padding: 14px 0 12px; border-bottom: 1px solid var(--rule); }
+  .field.full { grid-column: 1 / -1; padding: 10px 0; }
+  .field legend { float: left; width: 100%; }
+  .field .seg { clear: both; }
+  .field label, .field legend { display: block; font-size: 11px; color: var(--grey); margin-bottom: 6px; padding: 0; }
+  fieldset.field { border: 0; border-bottom: 1px solid var(--rule); margin: 0; min-width: 0; }
+  .field input[type=text] { width: 100%; box-sizing: border-box; border: 0; border-bottom: 1px solid var(--ink);
+                            padding: 4px 0 6px; font: 400 17px var(--sans); color: var(--ink);
+                            background: transparent; border-radius: 0; font-variant-numeric: tabular-nums; }
+  .field input[type=text]:focus { outline: none; border-bottom-color: var(--accent); }
+  .seg { display: flex; }
+  .seg label { margin: 0; flex: 1; }
+  .seg input { position: absolute; opacity: 0; pointer-events: none; }
+  .seg span { display: block; text-align: left; padding: 7px 10px; font-size: 14px; color: var(--ink);
+              border: 1px solid var(--ink); cursor: pointer; }
+  .seg label + label span { border-left: 0; }
+  .seg input:checked + span { background: var(--ink); color: var(--white); }
+  .seg input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+  .locate { font: 500 13px var(--sans); color: var(--accent); background: none; border: 0;
+            padding: 0; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+  .actions { display: flex; gap: 10px; margin-top: 20px; }
+  .actions button { font: 500 15px var(--sans); padding: 11px 20px; border-radius: 0; cursor: pointer; text-align: left; }
+  .actions .primary { background: var(--accent); color: var(--white); border: 1px solid var(--accent); }
+  .actions .secondary { background: var(--white); color: var(--ink); border: 1px solid var(--ink); }
+  .notes { margin-top: 18px; padding-top: 10px; border-top: 1px solid var(--rule); font-size: 11.5px;
+           line-height: 1.5; color: var(--grey); }
+  .notes a { color: var(--grey); }
+  .error { color: var(--accent); font-size: 13px; min-height: 0; margin-top: 10px; }
+  @media (max-width: 420px) { .panel { padding: 20px 18px 18px; } .grid { column-gap: 12px; } }
 </style>
 </head>
 <body>
@@ -33,70 +76,101 @@
 <div id="status"></div>
 
 <div id="setup">
-  <form class="card" id="setupForm">
-    <h1>Flight Shadows ✈️</h1>
-    <p>Real planes flying over you, cast as soft shadows on your wall or ceiling.</p>
-    <button type="button" id="geo">📍 Use my location</button>
-    <div class="row">
-      <div><label for="lat">Latitude</label><input id="lat" inputmode="decimal" placeholder="17.4399"></div>
-      <div><label for="lon">Longitude</label><input id="lon" inputmode="decimal" placeholder="78.4983"></div>
+  <form class="panel" id="setupForm" novalidate>
+    <div class="masthead"><h1>Flight Shadows</h1><a href="/">Surya Prabhas Bandaru</a></div>
+
+    <div class="coords" aria-live="polite">
+      <div class="coord"><span class="num empty" id="bigLat">00.0000</span><span class="cap" id="capLat">Latitude</span></div>
+      <div class="coord"><span class="num empty" id="bigLon">00.0000</span><span class="cap" id="capLon">Longitude</span></div>
     </div>
-    <div class="row">
-      <div><label for="r">Radius (km)</label><input id="r" inputmode="numeric" value="20"></div>
-      <div><label for="surface">Projecting on</label>
-        <select id="surface"><option value="ceiling">Ceiling</option><option value="wall">Wall / screen</option></select></div>
+
+    <div class="grid">
+      <div class="field"><label for="lat">Latitude</label><input type="text" id="lat" inputmode="decimal" autocomplete="off"></div>
+      <div class="field"><label for="lon">Longitude</label><input type="text" id="lon" inputmode="decimal" autocomplete="off"></div>
+      <div class="field full">
+        <button type="button" class="locate" id="geo">Use my location</button>
+      </div>
+      <div class="field"><label for="r">Radius (km)</label><input type="text" id="r" inputmode="numeric" value="20"></div>
+      <fieldset class="field"><legend>Projecting on</legend>
+        <div class="seg">
+          <label><input type="radio" name="surface" value="ceiling"><span>Ceiling</span></label>
+          <label><input type="radio" name="surface" value="wall"><span>Wall</span></label>
+        </div>
+      </fieldset>
+      <fieldset class="field"><legend>Lightning</legend>
+        <div class="seg">
+          <label><input type="radio" name="lightning" value="1"><span>On</span></label>
+          <label><input type="radio" name="lightning" value="0"><span>Off</span></label>
+        </div>
+      </fieldset>
+      <fieldset class="field"><legend>Thunder sound</legend>
+        <div class="seg">
+          <label><input type="radio" name="thunder" value="1"><span>On</span></label>
+          <label><input type="radio" name="thunder" value="0"><span>Off</span></label>
+        </div>
+      </fieldset>
     </div>
-    <div class="btns">
+
+    <div class="error" id="err" role="alert"></div>
+    <div class="actions">
       <button class="primary" type="submit">Start</button>
-      <button type="button" id="demoBtn">Try demo</button>
+      <button class="secondary" type="button" id="demoBtn">Try demo</button>
     </div>
-    <div class="hint">Double-click or double-tap anywhere to come back here.<br>
-      Tip: right-click your house in Google Maps to copy its coordinates.</div>
+
+    <div class="notes">
+      Planes flying over this location appear as shadows, lower ones larger and sharper.
+      During a thunderstorm the ceiling darkens and flashes from the storm's direction.
+      Double-click anywhere to return here.<br>
+      Planes: <a href="https://airplanes.live" target="_blank" rel="noopener">airplanes.live</a> ·
+      Weather: <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo.com</a> (CC BY 4.0)
+    </div>
   </form>
 </div>
 
 <script>
 /*
-  Settings come from the URL first, then from what you saved in the setup screen.
-  URL options:
-    ?lat=17.44&lon=78.50   your home location
-    &r=20                  radius in km (small = only planes right above you)
-    &mirror=1              flip east/west - use for a CEILING
-    &rotate=90             rotate so directions match your room
-    &labels=1              show callsign + altitude
-    &grid=1                show home marker + radius ring (for aligning)
-    &theme=sun|dusk|dark   background light colour
-    &size=1.0              scale all shadows
-    &demo=1                fake planes, no internet data needed
+  Settings come from the URL first, then from what was saved in the setup panel.
+    ?lat=17.44&lon=78.50   location        &r=20        radius in km
+    &mirror=1   flip east/west (ceiling)   &rotate=90   align directions with the room
+    &labels=1   callsign + altitude        &grid=1      home marker + radius ring
+    &theme=sun|dusk|dark                   &size=1.0    scale all shadows
+    &demo=1     fake planes                &storm=demo  fake thunderstorm
+    &lightning=0  disable storm layer      &thunder=1   thunder sound (needs a click or
+                                                         Chromium --autoplay-policy=no-user-gesture-required)
 */
 const params = new URLSearchParams(location.search);
 let saved = {};
-try { saved = JSON.parse(localStorage.getItem("flightShadows") || "{}"); } catch {}
+try { saved = JSON.parse(localStorage.getItem("flightShadows") || "{}"); } catch { /* storage blocked */ }
 const pick = (k, d) => params.has(k) ? params.get(k) : (saved[k] ?? d);
 
 const OPT = {
   lat: parseFloat(pick("lat", NaN)),
   lon: parseFloat(pick("lon", NaN)),
   r: parseFloat(pick("r", 20)),
-  mirror: String(pick("mirror", "0")) === "1",
+  mirror: String(pick("mirror", "1")) === "1",
   rotate: parseFloat(pick("rotate", 0)),
   labels: String(pick("labels", "0")) === "1",
   grid: String(pick("grid", "0")) === "1",
   theme: pick("theme", "sun"),
   size: parseFloat(pick("size", 1)),
   demo: String(pick("demo", "0")) === "1",
+  lightning: String(pick("lightning", "1")) === "1",
+  thunder: String(pick("thunder", "0")) === "1",
+  stormDemo: params.get("storm") === "demo",
 };
 const THEMES = {
   sun:  { inner: "#fff4dc", outer: "#e8c58f", shadow: "20,14,8",  text: "60,40,20" },
   dusk: { inner: "#ffd2a8", outer: "#b9607a", shadow: "35,10,30", text: "60,20,40" },
   dark: { inner: "#2a2f3a", outer: "#0b0d12", shadow: "0,0,0",    text: "160,170,190" },
 };
+const STORM_SKY = { inner: "#5b6272", outer: "#1f232b" };
 const theme = THEMES[OPT.theme] || THEMES.sun;
 
 const canvas = document.getElementById("c");
 const ctx = canvas.getContext("2d");
 const statusEl = document.getElementById("status");
 const setupEl = document.getElementById("setup");
+const $ = (id) => document.getElementById(id);
 let W, H;
 function resize() {
   const dpr = window.devicePixelRatio || 1;
@@ -106,55 +180,80 @@ function resize() {
 }
 addEventListener("resize", resize); resize();
 
-let home = null;              // {lat, lon, radius_km}
-const planes = new Map();     // id -> tracked plane
-let pollTimer = null;
+let home = null;
+const planes = new Map();
+let pollTimer = null, stormTimer = null, planeStatus = "", stormStatus = "";
 
-// ---------- setup screen
-const $ = (id) => document.getElementById(id);
+// ---------------------------------------------------------------- setup panel
+const radio = (name, value) => { const el = document.querySelector(`input[name=${name}][value="${value}"]`); if (el) el.checked = true; };
+const radioValue = (name) => document.querySelector(`input[name=${name}]:checked`)?.value;
+function fmtCoord(v, pos, neg) { return Number.isFinite(v) ? [Math.abs(v).toFixed(4), v >= 0 ? pos : neg] : null; }
+function renderCoords() {
+  const lat = fmtCoord(parseFloat($("lat").value), "North", "South");
+  const lon = fmtCoord(parseFloat($("lon").value), "East", "West");
+  for (const [n, c, val, fallback] of [["bigLat", "capLat", lat, "Latitude"], ["bigLon", "capLon", lon, "Longitude"]]) {
+    $(n).textContent = val ? val[0] : "00.0000";
+    $(n).classList.toggle("empty", !val);
+    $(c).textContent = val ? `Degrees ${val[1]}` : fallback;
+  }
+}
 function openSetup() {
   $("lat").value = Number.isFinite(OPT.lat) ? OPT.lat : "";
   $("lon").value = Number.isFinite(OPT.lon) ? OPT.lon : "";
   $("r").value = OPT.r;
-  const hasMirror = params.has("mirror") || "mirror" in saved;
-  $("surface").value = OPT.mirror || !hasMirror ? "ceiling" : "wall";
+  radio("surface", OPT.mirror ? "ceiling" : "wall");
+  radio("lightning", OPT.lightning ? "1" : "0");
+  radio("thunder", OPT.thunder ? "1" : "0");
+  $("err").textContent = "";
+  renderCoords();
   setupEl.classList.add("open"); document.body.classList.remove("running");
 }
 function save(extra) {
   Object.assign(saved, extra);
-  try { localStorage.setItem("flightShadows", JSON.stringify(saved)); } catch {}
+  try { localStorage.setItem("flightShadows", JSON.stringify(saved)); } catch { /* storage blocked */ }
 }
+$("lat").addEventListener("input", renderCoords);
+$("lon").addEventListener("input", renderCoords);
 $("geo").onclick = () => {
-  if (!navigator.geolocation) return alert("Location isn't available in this browser.");
-  $("geo").textContent = "📍 Finding you…";
+  if (!navigator.geolocation) { $("err").textContent = "This browser can't share its location. Enter it instead."; return; }
+  $("geo").textContent = "Finding your location";
   navigator.geolocation.getCurrentPosition(
     (p) => { $("lat").value = p.coords.latitude.toFixed(4); $("lon").value = p.coords.longitude.toFixed(4);
-             $("geo").textContent = "📍 Got it"; },
-    () => { $("geo").textContent = "📍 Use my location"; alert("Couldn't get your location - type it in instead."); },
+             $("geo").textContent = "Use my location"; renderCoords(); },
+    () => { $("geo").textContent = "Use my location"; $("err").textContent = "Couldn't get your location. Enter it instead."; },
     { timeout: 10000 });
 };
+function readForm() {
+  return {
+    r: Math.min(100, Math.max(2, parseFloat($("r").value) || 20)),
+    mirror: radioValue("surface") === "ceiling",
+    lightning: radioValue("lightning") === "1",
+    thunder: radioValue("thunder") === "1",
+  };
+}
 $("setupForm").onsubmit = (e) => {
   e.preventDefault();
   const lat = parseFloat($("lat").value), lon = parseFloat($("lon").value);
-  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return alert("Enter your latitude and longitude, or use your location.");
-  const r = Math.min(100, Math.max(2, parseFloat($("r").value) || 20));
-  const mirror = $("surface").value === "ceiling" ? "1" : "0";
-  save({ lat, lon, r, mirror, demo: "0" });
-  Object.assign(OPT, { lat, lon, r, mirror: mirror === "1", demo: false });
-  start();
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
+    $("err").textContent = "Enter a latitude and longitude, or use your location."; return;
+  }
+  const f = readForm();
+  save({ lat, lon, r: f.r, mirror: f.mirror ? "1" : "0", lightning: f.lightning ? "1" : "0",
+         thunder: f.thunder ? "1" : "0", demo: "0" });
+  Object.assign(OPT, { lat, lon, ...f, demo: false, stormDemo: false });
+  start(true);
 };
 $("demoBtn").onclick = () => {
-  const lat = parseFloat($("lat").value), lon = parseFloat($("lon").value);
-  Object.assign(OPT, { demo: true, lat: Number.isFinite(lat) ? lat : 17.4399,
-                       lon: Number.isFinite(lon) ? lon : 78.4983 });
-  start();
+  const lat = parseFloat($("lat").value), lon = parseFloat($("lon").value), f = readForm();
+  Object.assign(OPT, f, { demo: true, stormDemo: f.lightning,
+    lat: Number.isFinite(lat) ? lat : 17.4399, lon: Number.isFinite(lon) ? lon : 78.4983 });
+  start(true);
 };
 addEventListener("dblclick", openSetup);
 
-// ---------- geometry: lat/lon -> km east/north of home -> screen px
+// ---------------------------------------------------------------- geometry
 function toKm(lat, lon) {
-  return { x: (lon - home.lon) * 111.32 * Math.cos(home.lat * Math.PI / 180),
-           y: (lat - home.lat) * 110.574 };
+  return { x: (lon - home.lon) * 111.32 * Math.cos(home.lat * Math.PI / 180), y: (lat - home.lat) * 110.574 };
 }
 function orient(x, y) {
   if (OPT.mirror) x = -x;
@@ -165,8 +264,9 @@ function toScreen(xKm, yKm) {
   const o = orient(xKm, yKm), s = (Math.min(W, H) / 2) / home.radius_km;
   return { x: W / 2 + o.x * s, y: H / 2 - o.y * s };
 }
+const COMPASS = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"];
 
-// ---------- data
+// ---------------------------------------------------------------- planes
 const demo = {
   list: [],
   spawn(headStart) {
@@ -174,8 +274,7 @@ const demo = {
     const alt = [900, 1800, 3500, 6000, 9000, 11000][Math.floor(Math.random() * 6)];
     const speed = 90 + alt / 60;
     this.list.push({
-      id: "demo" + Math.random().toString(16).slice(2, 8),
-      callsign: ["AIC", "IGO", "AKJ", "UAE", "QTR", "SIA"][Math.floor(Math.random() * 6)] + (100 + Math.floor(Math.random() * 900)),
+      id: "demo" + Math.random().toString(16).slice(2, 8), callsign: "DEMO",
       lat: home.lat + d * Math.cos(b * Math.PI / 180) / 110.574,
       lon: home.lon + d * Math.sin(b * Math.PI / 180) / (111.32 * Math.cos(home.lat * Math.PI / 180)),
       alt_m: alt, speed_ms: speed, track: (b + 180 + (Math.random() - .5) * 70) % 360,
@@ -186,9 +285,8 @@ const demo = {
     if (!this.list.length) for (let i = 0; i < 3; i++) this.spawn(home.radius_km * (0.5 + Math.random()));
     const now = Date.now() / 1000;
     this.list = this.list.filter((p) => {
-      const km = p.speed_ms * (now - p.t) / 1000, start = toKm(p.lat, p.lon);
-      const x = start.x + km * Math.sin(p.track * Math.PI / 180), y = start.y + km * Math.cos(p.track * Math.PI / 180);
-      return Math.hypot(x, y) < home.radius_km * 1.3;
+      const km = p.speed_ms * (now - p.t) / 1000, s = toKm(p.lat, p.lon);
+      return Math.hypot(s.x + km * Math.sin(p.track * Math.PI / 180), s.y + km * Math.cos(p.track * Math.PI / 180)) < home.radius_km * 1.3;
     });
     if (this.list.length < 3 && Math.random() < 0.3) this.spawn(0);
     return { aircraft: this.list.map((p) => ({ ...p })), error: null };
@@ -198,68 +296,206 @@ const demo = {
 async function poll() {
   try {
     const d = OPT.demo ? demo.get() : await (await fetch(
-      `/api/aircraft?lat=${home.lat.toFixed(3)}&lon=${home.lon.toFixed(3)}&r=${home.radius_km}`,
-      { cache: "no-store" })).json();
+      `/api/aircraft?lat=${home.lat.toFixed(3)}&lon=${home.lon.toFixed(3)}&r=${home.radius_km}`, { cache: "no-store" })).json();
     const seen = Date.now() / 1000;
     for (const a of d.aircraft) {
       let p = planes.get(a.id);
       if (!p) { p = { dispX: null, dispY: null, dispHdg: a.track, alpha: 0 }; planes.set(a.id, p); }
       Object.assign(p, a, { lastSeen: seen });
     }
-    statusEl.textContent = OPT.demo ? "demo mode" : d.error ? `data error: ${d.error}` :
-      d.aircraft.length ? "" : "no planes nearby right now";
-  } catch (e) {
-    statusEl.textContent = "can't reach the server";
+    planeStatus = OPT.demo ? "Demo planes" : d.error ? `Plane data unavailable: ${d.error}` :
+      d.aircraft.length ? "" : "No planes nearby right now";
+  } catch {
+    planeStatus = "Can't reach the plane data server";
   }
+  renderStatus();
+}
+function renderStatus() { statusEl.textContent = [planeStatus, stormStatus].filter(Boolean).join(" · "); }
+
+// ---------------------------------------------------------------- storm + lightning
+const sky = { storms: [], level: 0, events: [], nextAt: new Map(), audio: null, noise: null };
+
+async function pollStorm() {
+  if (!OPT.lightning) { sky.storms = []; stormStatus = ""; return renderStatus(); }
+  if (OPT.stormDemo) {
+    sky.storms = [{ bearing: null, severe: true }, { bearing: 45, severe: false }];
+  } else {
+    try {
+      const d = await (await fetch(
+        `/api/storm?lat=${home.lat.toFixed(3)}&lon=${home.lon.toFixed(3)}&r=${home.radius_km}`)).json();
+      if (d.error) { stormStatus = ""; return renderStatus(); }   // keep last known storms
+      sky.storms = d.storms;
+    } catch { return; }
+  }
+  const over = sky.storms.some((s) => s.bearing === null);
+  const dirs = sky.storms.filter((s) => s.bearing !== null).map((s) => COMPASS[Math.round(s.bearing / 45) % 8]);
+  stormStatus = !sky.storms.length ? "" :
+    (OPT.stormDemo ? "Demo storm: " : "") +
+    (over ? "Thunderstorm overhead" + (dirs.length ? ` and to the ${dirs.join(", ")}` : "")
+          : `Thunderstorm to the ${dirs.join(", ")}`);
+  renderStatus();
 }
 
-function start() {
+const expWait = (mean) => Math.max(1.2, -Math.log(1 - Math.random()) * mean);
+function meanGap(s) { return s.bearing === null ? (s.severe ? 5 : 10) : (s.severe ? 9 : 18); }
+
+function boltPath() {
+  // Midpoint-displacement bolt in normalised screen coords (0..1), plus a few branches.
+  const edge = Math.random() * 4 | 0, u = 0.15 + Math.random() * 0.7;
+  const start = [[u, -0.05], [1.05, u], [u, 1.05], [-0.05, u]][edge];
+  const end = [0.5 + (Math.random() - .5) * 0.35, 0.5 + (Math.random() - .5) * 0.35];
+  const split = (a, b, depth, rough) => {
+    if (depth === 0) return [a, b];
+    const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2, len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const nx = -(b[1] - a[1]) / len, ny = (b[0] - a[0]) / len, off = (Math.random() - .5) * len * rough;
+    const m = [mx + nx * off, my + ny * off];
+    return [...split(a, m, depth - 1, rough).slice(0, -1), ...split(m, b, depth - 1, rough)];
+  };
+  const main = split(start, end, 7, 0.55);
+  const branches = [];
+  for (let i = 0; i < 3; i++) {
+    const from = main[10 + (Math.random() * (main.length - 20) | 0)];
+    const ang = Math.atan2(end[1] - start[1], end[0] - start[0]) + (Math.random() < .5 ? -1 : 1) * (0.4 + Math.random() * 0.6);
+    const L = 0.08 + Math.random() * 0.14;
+    branches.push(split(from, [from[0] + Math.cos(ang) * L, from[1] + Math.sin(ang) * L], 5, 0.6));
+  }
+  return { main, branches };
+}
+
+function spawnStrike(s, now) {
+  const n = 1 + (Math.random() * (s.severe ? 4 : 3) | 0);
+  const pulses = [];
+  let t = 0;
+  for (let i = 0; i < n; i++) { pulses.push({ dt: t, amp: (i === 0 ? 1 : 0.45 + Math.random() * 0.55) * (s.severe ? 1 : 0.8) }); t += 0.05 + Math.random() * 0.16; }
+  const overhead = s.bearing === null;
+  sky.events.push({
+    t0: now, pulses, end: t + 0.8, bearing: s.bearing,
+    ox: 0.5 + (Math.random() - .5) * 0.5, oy: 0.5 + (Math.random() - .5) * 0.5,
+    bolt: overhead && Math.random() < 0.7 ? boltPath() : null,
+  });
+  if (OPT.thunder) thunder(overhead ? 0.6 + Math.random() * 1.6 : 3 + Math.random() * 4, overhead ? (s.severe ? 0.9 : 0.6) : 0.3, overhead);
+}
+
+function flashAmp(e, now) {
+  let a = 0;
+  for (const p of e.pulses) {
+    const x = now - e.t0 - p.dt;
+    if (x > -0.04) a += p.amp * (x < 0 ? Math.exp(-((x / 0.012) ** 2)) : Math.exp(-x / 0.07));
+  }
+  return a;
+}
+
+// Thunder: brown noise through a low-pass filter with a sharp attack and a long tail.
+function ensureAudio() {
+  if (!OPT.thunder) return;
+  try {
+    sky.audio = sky.audio || new (window.AudioContext || window.webkitAudioContext)();
+    if (sky.audio.state === "suspended") sky.audio.resume();
+    if (!sky.noise) {
+      const ac = sky.audio, len = ac.sampleRate * 6, buf = ac.createBuffer(1, len, ac.sampleRate), d = buf.getChannelData(0);
+      let last = 0;
+      for (let i = 0; i < len; i++) { last = (last + 0.02 * (Math.random() * 2 - 1)) / 1.02; d[i] = last * 3.5; }
+      sky.noise = buf;
+    }
+  } catch { sky.audio = null; }
+}
+function thunder(delay, strength, close) {
+  const ac = sky.audio;
+  if (!ac || !sky.noise || ac.state !== "running") return;
+  const t = ac.currentTime + delay, src = ac.createBufferSource(), lp = ac.createBiquadFilter(), g = ac.createGain();
+  src.buffer = sky.noise; src.playbackRate.value = 0.8 + Math.random() * 0.4;
+  lp.type = "lowpass"; lp.frequency.value = close ? 1100 : 320;
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(strength, t + (close ? 0.03 : 0.4));
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 5.5);
+  src.connect(lp).connect(g).connect(ac.destination);
+  src.start(t, Math.random() * 0.5); src.stop(t + 6);
+}
+addEventListener("pointerdown", ensureAudio);
+
+// ---------------------------------------------------------------- start
+function start(fromClick) {
   home = { lat: OPT.lat, lon: OPT.lon, radius_km: OPT.r };
-  planes.clear(); demo.list = [];
+  planes.clear(); demo.list = []; sky.events = []; sky.nextAt.clear(); sky.storms = [];
   setupEl.classList.remove("open"); document.body.classList.add("running");
+  if (fromClick) ensureAudio();
   clearInterval(pollTimer); poll(); pollTimer = setInterval(poll, OPT.demo ? 1000 : 3000);
+  clearInterval(stormTimer); pollStorm(); stormTimer = setInterval(pollStorm, 5 * 60 * 1000);
 }
 
-// ---------- airliner silhouette, nose pointing up, ~2 units long
+// ---------------------------------------------------------------- drawing
 function airliner(c) {
   c.beginPath();
-  c.ellipse(0, 0, 0.075, 1, 0, 0, Math.PI * 2);                 // fuselage
+  c.ellipse(0, 0, 0.075, 1, 0, 0, Math.PI * 2);
   for (const s of [1, -1]) {
-    c.moveTo(0.05 * s, -0.18);                                  // main wing
-    c.lineTo(0.98 * s, 0.30); c.lineTo(0.98 * s, 0.40); c.lineTo(0.05 * s, 0.14);
-    c.moveTo(0.04 * s, 0.70);                                   // tailplane
-    c.lineTo(0.38 * s, 0.93); c.lineTo(0.38 * s, 1.0); c.lineTo(0.04 * s, 0.92);
+    c.moveTo(0.05 * s, -0.18); c.lineTo(0.98 * s, 0.30); c.lineTo(0.98 * s, 0.40); c.lineTo(0.05 * s, 0.14);
+    c.moveTo(0.04 * s, 0.70); c.lineTo(0.38 * s, 0.93); c.lineTo(0.38 * s, 1.0); c.lineTo(0.04 * s, 0.92);
   }
   c.fill();
-  c.beginPath();                                                // engines
+  c.beginPath();
   for (const s of [1, -1]) c.ellipse(0.36 * s, 0.0, 0.05, 0.16, 0, 0, Math.PI * 2);
   c.fill();
 }
+function mix(a, b, t) {
+  const pa = parseInt(a.slice(1), 16), pb = parseInt(b.slice(1), 16);
+  const ch = (s) => Math.round(((pa >> s) & 255) * (1 - t) + ((pb >> s) & 255) * t);
+  return `rgb(${ch(16)},${ch(8)},${ch(0)})`;
+}
 
-// ---------- render loop
-let lastFrame = performance.now();
-function frame(nowMs) {
-  requestAnimationFrame(frame);
-  const dt = Math.min(0.1, (nowMs - lastFrame) / 1000); lastFrame = nowMs;
-  const now = Date.now() / 1000;
-
+function drawSky(dt, now) {
+  // ease the background toward storm colours while a storm is reported
+  const target = !sky.storms.length ? 0 : sky.storms.some((s) => s.bearing === null) ? 1 : 0.55;
+  sky.level += (target - sky.level) * Math.min(1, dt * 0.25);
   const g = ctx.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, Math.hypot(W, H) / 1.6);
-  g.addColorStop(0, theme.inner); g.addColorStop(1, theme.outer);
+  g.addColorStop(0, mix(theme.inner, STORM_SKY.inner, sky.level));
+  g.addColorStop(1, mix(theme.outer, STORM_SKY.outer, sky.level));
   ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
-  if (!home) return;
 
-  if (OPT.grid) {
-    ctx.strokeStyle = `rgba(${theme.text},.35)`; ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.arc(W / 2, H / 2, Math.min(W, H) / 2 - 1, 0, Math.PI * 2); ctx.stroke();
-    ctx.beginPath(); ctx.arc(W / 2, H / 2, 6, 0, Math.PI * 2); ctx.stroke();
-    const n = toScreen(0, home.radius_km * 0.9);
-    ctx.fillStyle = `rgba(${theme.text},.6)`; ctx.font = "16px system-ui";
-    ctx.textAlign = "center"; ctx.fillText("N", n.x, n.y);
+  // schedule strikes for each reported storm cell
+  for (const s of sky.storms) {
+    const key = s.bearing ?? "overhead";
+    if (!sky.nextAt.has(key)) sky.nextAt.set(key, now + 1 + Math.random() * 4);
+    if (now >= sky.nextAt.get(key)) { spawnStrike(s, now); sky.nextAt.set(key, now + expWait(meanGap(s))); }
   }
 
-  const list = [...planes.values()].sort((a, b) => b.alt_m - a.alt_m); // high first
+  sky.events = sky.events.filter((e) => now - e.t0 < e.end);
+  for (const e of sky.events) {
+    const a = flashAmp(e, now);
+    if (a < 0.01) continue;
+    let cx, cy;
+    if (e.bearing === null) { cx = e.ox * W; cy = e.oy * H; }
+    else {
+      const b = e.bearing * Math.PI / 180, d = home.radius_km * 1.15;
+      ({ x: cx, y: cy } = toScreen(Math.sin(b) * d, Math.cos(b) * d));
+    }
+    const R = Math.hypot(W, H) * (e.bearing === null ? 0.85 : 0.7);
+    const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, R);
+    glow.addColorStop(0, `rgba(232,238,255,${Math.min(0.9, a * 0.75)})`);
+    glow.addColorStop(0.45, `rgba(200,212,255,${Math.min(0.5, a * 0.35)})`);
+    glow.addColorStop(1, "rgba(200,212,255,0)");
+    ctx.fillStyle = glow; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = `rgba(215,225,255,${Math.min(0.25, a * 0.12)})`; ctx.fillRect(0, 0, W, H);
+
+    if (e.bolt) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, a);
+      ctx.strokeStyle = "#ffffff"; ctx.shadowColor = "rgba(185,200,255,1)"; ctx.shadowBlur = 22;
+      ctx.lineJoin = "round"; ctx.lineCap = "round";
+      const line = (pts, w) => {
+        ctx.lineWidth = w; ctx.beginPath();
+        pts.forEach(([x, y], i) => (i ? ctx.lineTo(x * W, y * H) : ctx.moveTo(x * W, y * H)));
+        ctx.stroke();
+      };
+      line(e.bolt.main, 3);
+      e.bolt.branches.forEach((b) => line(b, 1.4));
+      ctx.restore();
+    }
+  }
+}
+
+function drawPlanes(dt, now) {
+  const list = [...planes.values()].sort((a, b) => b.alt_m - a.alt_m);
   for (const p of list) {
-    // dead-reckon from the last known position (max 60 s) so motion is smooth
     const age = Math.min(60, Math.max(0, now - p.t));
     const dKm = p.speed_ms * age / 1000, tr = p.track * Math.PI / 180;
     const km = toKm(p.lat, p.lon);
@@ -276,7 +512,6 @@ function frame(nowMs) {
     if (stale && p.alpha < 0.01) { planes.delete(p.id); continue; }
     if (p.alpha < 0.01) continue;
 
-    // lower = bigger, darker, sharper; higher = smaller, fainter, blurrier
     const h = Math.max(0, Math.min(1, p.alt_m / 12000));
     const size = Math.min(W, H) * 0.075 * OPT.size * (1.25 - 0.65 * h);
     const s = toScreen(p.dispX, p.dispY);
@@ -286,23 +521,46 @@ function frame(nowMs) {
     ctx.save();
     ctx.translate(s.x, s.y); ctx.rotate(Math.atan2(d.x, d.y)); ctx.scale(size, size);
     ctx.filter = `blur(${1.5 + h * 9}px)`;
-    ctx.fillStyle = `rgba(${theme.shadow},${(0.8 - 0.4 * h) * p.alpha})`;
+    ctx.fillStyle = `rgba(${theme.shadow},${(0.8 - 0.4 * h + 0.15 * sky.level) * p.alpha})`;
     airliner(ctx);
     ctx.restore();
 
     if (OPT.labels) {
       ctx.filter = "none";
       ctx.fillStyle = `rgba(${theme.text},${0.55 * p.alpha})`;
-      ctx.font = "13px system-ui"; ctx.textAlign = "left";
-      ctx.fillText(`${p.callsign || p.id}  ${Math.round(p.alt_m * 3.28084 / 100) * 100} ft`,
-                   s.x + size * 1.1, s.y + size * 1.1);
+      ctx.font = '13px "Helvetica Neue", Helvetica, Arial, sans-serif'; ctx.textAlign = "left";
+      ctx.fillText(`${p.callsign || p.id}  ${Math.round(p.alt_m * 3.28084 / 100) * 100} ft`, s.x + size * 1.1, s.y + size * 1.1);
     }
   }
   ctx.filter = "none";
 }
 
+let lastFrame = performance.now();
+function frame(nowMs) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.1, (nowMs - lastFrame) / 1000); lastFrame = nowMs;
+  const now = Date.now() / 1000;
+  if (!home) {
+    const g = ctx.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, Math.hypot(W, H) / 1.6);
+    g.addColorStop(0, theme.inner); g.addColorStop(1, theme.outer);
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    return;
+  }
+  drawSky(dt, now);
+  if (OPT.grid) {
+    ctx.strokeStyle = `rgba(${theme.text},.35)`; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(W / 2, H / 2, Math.min(W, H) / 2 - 1, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(W / 2, H / 2, 6, 0, Math.PI * 2); ctx.stroke();
+    const n = toScreen(0, home.radius_km * 0.9);
+    ctx.fillStyle = `rgba(${theme.text},.6)`; ctx.font = '16px "Helvetica Neue", Helvetica, Arial, sans-serif';
+    ctx.textAlign = "center"; ctx.fillText("N", n.x, n.y);
+  }
+  drawPlanes(dt, now);
+}
+
 if (OPT.demo && !Number.isFinite(OPT.lat)) { OPT.lat = 17.4399; OPT.lon = 78.4983; }
-if (Number.isFinite(OPT.lat) && Number.isFinite(OPT.lon)) start(); else openSetup();
+if (OPT.stormDemo && !Number.isFinite(OPT.lat)) { OPT.lat = 17.4399; OPT.lon = 78.4983; }
+if (Number.isFinite(OPT.lat) && Number.isFinite(OPT.lon)) start(false); else openSetup();
 requestAnimationFrame(frame);
 </script>
 </body>
