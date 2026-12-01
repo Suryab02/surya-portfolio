@@ -1,14 +1,25 @@
 // Vercel serverless function:  GET /api/aircraft?lat=17.44&lon=78.50&r=20
-// Returns aircraft within r km of (lat, lon) from the free airplanes.live API,
-// falling back to adsb.lol (same data format) if airplanes.live is down.
+// Returns aircraft within r km of (lat, lon) from free community ADS-B networks.
+//
+// Sources, in order (all return readsb-style JSON, none allow browser CORS):
+//   1. adsb.lol  - best coverage in India; limited to 500 requests/day per IP
+//   2. adsb.fi   - backup; thin coverage in some regions, ~1 request/second
+// airplanes.live was dropped: it now refuses automated requests (HTTP 403).
+//
+// Because the daily budget is small, responses are cached at Vercel's CDN and
+// in memory, and the page polls slowly (it extrapolates motion in between).
 
 const SOURCES = [
-  (lat, lon, nm) => `https://api.airplanes.live/v2/point/${lat}/${lon}/${nm}`,
-  (lat, lon, nm) => `https://api.adsb.lol/v2/point/${lat}/${lon}/${nm}`,
+  { name: "adsb.lol", url: (lat, lon, nm) => `https://api.adsb.lol/v2/point/${lat}/${lon}/${nm}` },
+  { name: "adsb.fi", url: (lat, lon, nm) => `https://opendata.adsb.fi/api/v2/lat/${lat}/lon/${lon}/dist/${nm}` },
 ];
 
 const FT_TO_M = 0.3048;
 const KT_TO_MS = 0.514444;
+const FRESH_SECONDS = 15; // reuse a result this young without calling upstream
+const STALE_SECONDS = 300; // on upstream failure, serve a result up to this old
+
+const memory = new Map(); // warm-instance cache: key -> { at, aircraft, source }
 
 export function normalize(d) {
   const now = d.now > 1e12 ? d.now / 1000 : d.now || Date.now() / 1000; // ms or s
@@ -34,26 +45,40 @@ export default async function handler(req, res) {
   if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
     return res.status(400).json({ aircraft: [], error: "lat and lon are required" });
   }
-  // Ask for a bit more than the radius so planes fade in from outside the edge.
+  // Round to ~1 km so nearby viewers share one cached upstream call.
+  const la = lat.toFixed(2), lo = lon.toFixed(2);
   const nm = Math.ceil((km * 1.25) / 1.852);
+  const key = `${la},${lo},${nm}`;
+  const nowS = Date.now() / 1000;
 
-  let lastError;
-  for (const url of SOURCES) {
+  const cached = memory.get(key);
+  if (cached && nowS - cached.at < FRESH_SECONDS) {
+    res.setHeader("Cache-Control", "public, s-maxage=15, stale-while-revalidate=60");
+    return res.status(200).json({ aircraft: cached.aircraft, source: cached.source, error: null });
+  }
+
+  const errors = [];
+  for (const src of SOURCES) {
     try {
-      const r = await fetch(url(lat.toFixed(3), lon.toFixed(3), nm), {
+      const r = await fetch(src.url(la, lo, nm), {
         headers: { "User-Agent": "flight-shadows/1.0" },
-        signal: AbortSignal.timeout(6000),
+        signal: AbortSignal.timeout(9000),
       });
-      if (!r.ok) throw new Error(`HTTP ${r.status} from ${new URL(r.url).host}`);
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const aircraft = normalize(await r.json());
-      // Short CDN cache: everyone with the same location shares one upstream call,
-      // which keeps us well inside airplanes.live's 1 request/second limit.
-      res.setHeader("Cache-Control", "public, s-maxage=2, stale-while-revalidate=4");
-      return res.status(200).json({ aircraft, error: null });
+      memory.set(key, { at: nowS, aircraft, source: src.name });
+      res.setHeader("Cache-Control", "public, s-maxage=15, stale-while-revalidate=60");
+      return res.status(200).json({ aircraft, source: src.name, error: null });
     } catch (e) {
-      lastError = e;
+      errors.push(`${src.name}: ${e?.message || e}`);
     }
   }
+
+  const error = errors.join("; ");
   res.setHeader("Cache-Control", "no-store");
-  return res.status(502).json({ aircraft: [], error: String(lastError?.message || lastError) });
+  if (cached && nowS - cached.at < STALE_SECONDS) {
+    // Better to show planes from a few minutes ago than none at all.
+    return res.status(200).json({ aircraft: cached.aircraft, source: cached.source, stale: true, error });
+  }
+  return res.status(502).json({ aircraft: [], error });
 }
