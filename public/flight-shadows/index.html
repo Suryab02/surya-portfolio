@@ -41,6 +41,7 @@
   .grid { display: grid; grid-template-columns: 1fr 1fr; column-gap: 16px; }
   .field { padding: 14px 0 12px; border-bottom: 1px solid var(--rule); }
   .field.full { grid-column: 1 / -1; padding: 10px 0; }
+  fieldset.field.full { padding: 14px 0 12px; }
   .field legend { float: left; width: 100%; }
   .field .seg { clear: both; }
   .field label, .field legend { display: block; font-size: 11px; color: var(--grey); margin-bottom: 6px; padding: 0; }
@@ -67,6 +68,10 @@
   .notes { margin-top: 18px; padding-top: 10px; border-top: 1px solid var(--rule); font-size: 11.5px;
            line-height: 1.5; color: var(--grey); }
   .notes a { color: var(--grey); }
+  .seg.four span { padding: 7px 8px; }
+  #setup { z-index: 2; }
+  body.style-radar::after { content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 1;
+    background: repeating-linear-gradient(0deg, rgba(0,0,0,.28) 0 1px, transparent 1px 3px); }
   .error { color: var(--accent); font-size: 13px; min-height: 0; margin-top: 10px; }
   @media (max-width: 420px) { .panel { padding: 20px 18px 18px; } .grid { column-gap: 12px; } }
 </style>
@@ -97,6 +102,14 @@
           <label><input type="radio" name="surface" value="wall"><span>Wall</span></label>
         </div>
       </fieldset>
+      <fieldset class="field full"><legend>Style</legend>
+        <div class="seg four">
+          <label><input type="radio" name="style" value="sun"><span>Sunlight</span></label>
+          <label><input type="radio" name="style" value="chart"><span>Chart</span></label>
+          <label><input type="radio" name="style" value="riso"><span>Riso</span></label>
+          <label><input type="radio" name="style" value="radar"><span>Radar</span></label>
+        </div>
+      </fieldset>
       <fieldset class="field"><legend>Lightning</legend>
         <div class="seg">
           <label><input type="radio" name="lightning" value="1"><span>On</span></label>
@@ -118,7 +131,7 @@
     </div>
 
     <div class="notes">
-      Planes flying over this location appear as shadows, lower ones larger and sharper.
+      Planes flying over this location appear on the ceiling, lower ones larger.
       During a thunderstorm the ceiling darkens and flashes from the storm's direction.
       Double-click anywhere to return here.<br>
       Planes: <a href="https://airplanes.live" target="_blank" rel="noopener">airplanes.live</a> ·
@@ -133,7 +146,8 @@
     ?lat=17.44&lon=78.50   location        &r=20        radius in km
     &mirror=1   flip east/west (ceiling)   &rotate=90   align directions with the room
     &labels=1   callsign + altitude        &grid=1      home marker + radius ring
-    &theme=sun|dusk|dark                   &size=1.0    scale all shadows
+    &style=sun|chart|riso|radar            &size=1.0    scale all planes
+    &theme=sun|dusk|dark   colour of the Sunlight style
     &demo=1     fake planes                &storm=demo  fake thunderstorm
     &lightning=0  disable storm layer      &thunder=1   thunder sound (needs a click or
                                                          Chromium --autoplay-policy=no-user-gesture-required)
@@ -157,14 +171,29 @@ const OPT = {
   lightning: String(pick("lightning", "1")) === "1",
   thunder: String(pick("thunder", "0")) === "1",
   stormDemo: params.get("storm") === "demo",
+  style: pick("style", "sun"),
 };
 const THEMES = {
   sun:  { inner: "#fff4dc", outer: "#e8c58f", shadow: "20,14,8",  text: "60,40,20" },
   dusk: { inner: "#ffd2a8", outer: "#b9607a", shadow: "35,10,30", text: "60,20,40" },
   dark: { inner: "#2a2f3a", outer: "#0b0d12", shadow: "0,0,0",    text: "160,170,190" },
 };
-const STORM_SKY = { inner: "#5b6272", outer: "#1f232b" };
 const theme = THEMES[OPT.theme] || THEMES.sun;
+
+// One visual style per frontend-design anchor. Colours and faces stay inside
+// each anchor's tokens; the storm colours are the weather, not decoration.
+const STYLES = {
+  sun:   { bg: [theme.inner, theme.outer], storm: ["#5b6272", "#1f232b"], ink: theme.shadow,
+           font: '"Helvetica Neue", Helvetica, Arial, sans-serif', status: "rgba(70,60,50,.6)", flash: "232,238,255" },
+  chart: { bg: ["#FFFFFF", "#F7F7F8"], storm: ["#A3A6AD", "#6B6E75"], ink: "17,17,17", accent: "#E4002B",
+           font: '"Helvetica Neue", Helvetica, Arial, sans-serif', status: "rgba(17,17,17,.55)", flash: "255,255,255" },
+  riso:  { bg: ["#EDE4CF", "#E8E0C0"], storm: ["#A39C88", "#6E6857"], ink: "29,26,20", pink: "255,0,110", teal: "0,255,204",
+           font: '"Courier New", Courier, monospace', status: "rgba(29,26,20,.65)", flash: "255,250,235" },
+  radar: { bg: ["#0A0014", "#0A0014"], storm: ["#0A0014", "#0A0014"], ink: "0,255,65",
+           font: 'VT323, "Courier New", monospace', status: "rgba(0,255,65,.65)", flash: "170,255,190" },
+};
+if (!STYLES[OPT.style]) OPT.style = "sun";
+const style = () => STYLES[OPT.style];
 
 const canvas = document.getElementById("c");
 const ctx = canvas.getContext("2d");
@@ -204,6 +233,7 @@ function openSetup() {
   radio("surface", OPT.mirror ? "ceiling" : "wall");
   radio("lightning", OPT.lightning ? "1" : "0");
   radio("thunder", OPT.thunder ? "1" : "0");
+  radio("style", OPT.style);
   $("err").textContent = "";
   renderCoords();
   setupEl.classList.add("open"); document.body.classList.remove("running");
@@ -229,6 +259,7 @@ function readForm() {
     mirror: radioValue("surface") === "ceiling",
     lightning: radioValue("lightning") === "1",
     thunder: radioValue("thunder") === "1",
+    style: radioValue("style") || "sun",
   };
 }
 $("setupForm").onsubmit = (e) => {
@@ -239,7 +270,7 @@ $("setupForm").onsubmit = (e) => {
   }
   const f = readForm();
   save({ lat, lon, r: f.r, mirror: f.mirror ? "1" : "0", lightning: f.lightning ? "1" : "0",
-         thunder: f.thunder ? "1" : "0", demo: "0" });
+         thunder: f.thunder ? "1" : "0", style: f.style, demo: "0" });
   Object.assign(OPT, { lat, lon, ...f, demo: false, stormDemo: false });
   start(true);
 };
@@ -413,11 +444,25 @@ function thunder(delay, strength, close) {
 }
 addEventListener("pointerdown", ensureAudio);
 
+function applyStyle() {
+  for (const k of Object.keys(STYLES)) document.body.classList.toggle(`style-${k}`, k === OPT.style);
+  statusEl.style.color = style().status;
+  statusEl.style.fontFamily = style().font;
+  statusEl.style.fontSize = OPT.style === "radar" ? "17px" : "12px";
+  if (OPT.style === "radar" && !document.getElementById("vt323")) {
+    const l = document.createElement("link");
+    l.id = "vt323"; l.rel = "stylesheet";
+    l.href = "https://fonts.googleapis.com/css2?family=VT323&display=swap";
+    document.head.appendChild(l);
+  }
+}
+
 // ---------------------------------------------------------------- start
 function start(fromClick) {
   home = { lat: OPT.lat, lon: OPT.lon, radius_km: OPT.r };
   planes.clear(); demo.list = []; sky.events = []; sky.nextAt.clear(); sky.storms = [];
   setupEl.classList.remove("open"); document.body.classList.add("running");
+  applyStyle();
   if (fromClick) ensureAudio();
   clearInterval(pollTimer); poll(); pollTimer = setInterval(poll, OPT.demo ? 1000 : 3000);
   clearInterval(stormTimer); pollStorm(); stormTimer = setInterval(pollStorm, 5 * 60 * 1000);
@@ -447,8 +492,9 @@ function drawSky(dt, now) {
   const target = !sky.storms.length ? 0 : sky.storms.some((s) => s.bearing === null) ? 1 : 0.55;
   sky.level += (target - sky.level) * Math.min(1, dt * 0.25);
   const g = ctx.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, Math.hypot(W, H) / 1.6);
-  g.addColorStop(0, mix(theme.inner, STORM_SKY.inner, sky.level));
-  g.addColorStop(1, mix(theme.outer, STORM_SKY.outer, sky.level));
+  const st = style();
+  g.addColorStop(0, mix(st.bg[0], st.storm[0], sky.level));
+  g.addColorStop(1, mix(st.bg[1], st.storm[1], sky.level));
   ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
 
   // schedule strikes for each reported storm cell
@@ -470,16 +516,18 @@ function drawSky(dt, now) {
     }
     const R = Math.hypot(W, H) * (e.bearing === null ? 0.85 : 0.7);
     const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, R);
-    glow.addColorStop(0, `rgba(232,238,255,${Math.min(0.9, a * 0.75)})`);
-    glow.addColorStop(0.45, `rgba(200,212,255,${Math.min(0.5, a * 0.35)})`);
-    glow.addColorStop(1, "rgba(200,212,255,0)");
+    const fc = st.flash;
+    glow.addColorStop(0, `rgba(${fc},${Math.min(0.9, a * 0.75)})`);
+    glow.addColorStop(0.45, `rgba(${fc},${Math.min(0.5, a * 0.35)})`);
+    glow.addColorStop(1, `rgba(${fc},0)`);
     ctx.fillStyle = glow; ctx.fillRect(0, 0, W, H);
-    ctx.fillStyle = `rgba(215,225,255,${Math.min(0.25, a * 0.12)})`; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = `rgba(${fc},${Math.min(0.25, a * 0.12)})`; ctx.fillRect(0, 0, W, H);
 
     if (e.bolt) {
       ctx.save();
       ctx.globalAlpha = Math.min(1, a);
-      ctx.strokeStyle = "#ffffff"; ctx.shadowColor = "rgba(185,200,255,1)"; ctx.shadowBlur = 22;
+      ctx.strokeStyle = OPT.style === "radar" ? "#ccffd9" : "#ffffff";
+      ctx.shadowColor = `rgba(${st.flash},1)`; ctx.shadowBlur = 22;
       ctx.lineJoin = "round"; ctx.lineCap = "round";
       const line = (pts, w) => {
         ctx.lineWidth = w; ctx.beginPath();
@@ -518,21 +566,126 @@ function drawPlanes(dt, now) {
     const hr = p.dispHdg * Math.PI / 180;
     const d = orient(Math.sin(hr), Math.cos(hr));
 
-    ctx.save();
-    ctx.translate(s.x, s.y); ctx.rotate(Math.atan2(d.x, d.y)); ctx.scale(size, size);
-    ctx.filter = `blur(${1.5 + h * 9}px)`;
-    ctx.fillStyle = `rgba(${theme.shadow},${(0.8 - 0.4 * h + 0.15 * sky.level) * p.alpha})`;
-    airliner(ctx);
-    ctx.restore();
-
-    if (OPT.labels) {
-      ctx.filter = "none";
-      ctx.fillStyle = `rgba(${theme.text},${0.55 * p.alpha})`;
-      ctx.font = '13px "Helvetica Neue", Helvetica, Arial, sans-serif'; ctx.textAlign = "left";
-      ctx.fillText(`${p.callsign || p.id}  ${Math.round(p.alt_m * 3.28084 / 100) * 100} ft`, s.x + size * 1.1, s.y + size * 1.1);
-    }
+    renderPlane(p, s, size, Math.atan2(d.x, d.y), h, now);
   }
   ctx.filter = "none";
+}
+
+// ---------------------------------------------------------------- styles
+const ft = (m) => Math.round(m * 3.28084 / 100) * 100;
+const RADAR_PERIOD = 4; // seconds per sweep
+const radarAngle = (now) => ((now % RADAR_PERIOD) / RADAR_PERIOD) * 2 * Math.PI - Math.PI / 2;
+function place(s, angle, size) { ctx.translate(s.x, s.y); ctx.rotate(angle); ctx.scale(size, size); }
+
+// Riso: a halftone screen fixed to the wall, like a printed dot pattern.
+const halftones = new Map();
+function halftone(r) {
+  const key = Math.max(1, Math.round(r * 2) / 2);
+  if (!halftones.has(key)) {
+    const cell = 7, dpr = window.devicePixelRatio || 1, c = document.createElement("canvas");
+    c.width = c.height = Math.round(cell * dpr);
+    const x = c.getContext("2d");
+    x.scale(dpr, dpr); x.fillStyle = `rgb(${STYLES.riso.ink})`;
+    x.beginPath(); x.arc(cell / 2, cell / 2, key, 0, Math.PI * 2); x.fill();
+    halftones.set(key, ctx.createPattern(c, "repeat"));
+  }
+  return halftones.get(key);
+}
+
+function drawOverlay(now) {
+  const st = style(), R = Math.min(W, H) / 2, cx = W / 2, cy = H / 2;
+  if (OPT.style === "chart") {
+    ctx.strokeStyle = `rgba(${st.ink},.16)`; ctx.lineWidth = 1;
+    ctx.font = `11px ${st.font}`; ctx.fillStyle = `rgba(${st.ink},.45)`; ctx.textAlign = "left";
+    for (let i = 1; i <= 4; i++) {
+      const r = R * i / 4;
+      ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.stroke();
+      // distance labels on the south-east diagonal, clear of the compass letters
+      ctx.fillText(`${+(home.radius_km * i / 4).toFixed(1)} km`, cx + r * 0.7071 + 4, cy + r * 0.7071 - 4);
+    }
+    ctx.beginPath(); ctx.moveTo(cx - R, cy); ctx.lineTo(cx + R, cy); ctx.moveTo(cx, cy - R); ctx.lineTo(cx, cy + R); ctx.stroke();
+    ctx.font = `700 14px ${st.font}`; ctx.textAlign = "center";
+    for (const [l, b] of [["N", 0], ["E", 90], ["S", 180], ["W", 270]]) {
+      const d = home.radius_km * 0.93, q = toScreen(Math.sin(b * Math.PI / 180) * d, Math.cos(b * Math.PI / 180) * d);
+      ctx.fillStyle = l === "N" ? st.accent : `rgba(${st.ink},.6)`;
+      ctx.fillText(l, q.x, q.y + 5);
+    }
+  }
+  if (OPT.style === "radar") {
+    ctx.strokeStyle = `rgba(${st.ink},.22)`; ctx.lineWidth = 1;
+    for (let i = 1; i <= 3; i++) { ctx.beginPath(); ctx.arc(cx, cy, R * i / 3, 0, Math.PI * 2); ctx.stroke(); }
+    ctx.beginPath(); ctx.moveTo(cx - R, cy); ctx.lineTo(cx + R, cy); ctx.moveTo(cx, cy - R); ctx.lineTo(cx, cy + R); ctx.stroke();
+    const a = radarAngle(now), trail = 0.9;
+    if (ctx.createConicGradient) {
+      const g = ctx.createConicGradient(a - trail, cx, cy), f = trail / (Math.PI * 2);
+      g.addColorStop(0, `rgba(${st.ink},0)`); g.addColorStop(f, `rgba(${st.ink},.3)`); g.addColorStop(Math.min(1, f + 0.001), `rgba(${st.ink},0)`);
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.moveTo(cx, cy); ctx.arc(cx, cy, R, a - trail, a); ctx.closePath(); ctx.fill();
+    }
+    ctx.save();
+    ctx.strokeStyle = `rgba(${st.ink},.85)`; ctx.lineWidth = 2; ctx.shadowColor = `rgb(${st.ink})`; ctx.shadowBlur = 12;
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + R * Math.cos(a), cy + R * Math.sin(a)); ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function renderPlane(p, s, size, angle, h, now) {
+  const st = style(), a = p.alpha, name = p.callsign || p.id;
+  ctx.save();
+  ctx.globalAlpha = a; ctx.textAlign = "left";
+
+  if (OPT.style === "chart") {
+    // red hairline to where the plane will be in one minute at its current speed
+    const v = p.speed_ms * 60 / 1000, hr = p.dispHdg * Math.PI / 180;
+    const e = toScreen(p.dispX + v * Math.sin(hr), p.dispY + v * Math.cos(hr));
+    ctx.strokeStyle = st.accent; ctx.fillStyle = st.accent; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(s.x, s.y); ctx.lineTo(e.x, e.y); ctx.stroke();
+    ctx.beginPath(); ctx.arc(e.x, e.y, 3, 0, Math.PI * 2); ctx.fill();
+    ctx.save(); place(s, angle, size * 0.8); ctx.fillStyle = `rgba(${st.ink},.92)`; airliner(ctx); ctx.restore();
+    const lx = s.x + size * 0.9, ly = s.y - size * 0.55;
+    ctx.font = `700 13px ${st.font}`; ctx.fillStyle = `rgba(${st.ink},.9)`; ctx.fillText(name, lx, ly);
+    ctx.font = `12px ${st.font}`; ctx.fillStyle = `rgba(${st.ink},.55)`;
+    ctx.fillText(`${ft(p.alt_m).toLocaleString("en-US")} ft · ${Math.round(p.speed_ms * 1.94384)} kt`, lx, ly + 16);
+  } else if (OPT.style === "riso") {
+    // pink and teal plates printed slightly off register, black halftone on top
+    const off = 3 + h * 2;
+    for (const [dx, dy, col, al] of [[off, 0, st.pink, 0.55], [-off, 1, st.teal, 0.5]]) {
+      ctx.save(); place({ x: s.x + dx, y: s.y + dy }, angle, size); ctx.fillStyle = `rgba(${col},${al})`; airliner(ctx); ctx.restore();
+    }
+    ctx.save(); place(s, angle, size);
+    const pat = halftone(3.3 - 1.8 * h);
+    pat.setTransform(ctx.getTransform().inverse());
+    ctx.fillStyle = pat; airliner(ctx);
+    ctx.restore();
+    if (OPT.labels) {
+      ctx.font = `13px ${st.font}`; ctx.fillStyle = `rgba(${st.ink},.75)`;
+      ctx.fillText(`${name} ${ft(p.alt_m)} ft`, s.x + size * 1.1, s.y + size * 1.1);
+    }
+  } else if (OPT.style === "radar") {
+    // brightest just after the sweep passes, fading until the next pass
+    const pa = Math.atan2(s.y - H / 2, s.x - W / 2), TAU = Math.PI * 2;
+    const since = ((((radarAngle(now) - pa) % TAU) + TAU) % TAU) / TAU * RADAR_PERIOD;
+    const b = 0.2 + 0.8 * Math.exp(-since / 1.6);
+    ctx.save(); ctx.shadowColor = `rgba(${st.ink},${b})`; ctx.shadowBlur = 16 * b;
+    place(s, angle, size * 0.55); ctx.fillStyle = `rgba(${st.ink},${0.25 + 0.75 * b})`; airliner(ctx); ctx.restore();
+    ctx.globalAlpha = a * (0.35 + 0.65 * b);
+    ctx.font = `19px ${st.font}`; ctx.fillStyle = `rgb(${st.ink})`;
+    ctx.fillText(name, s.x + size * 0.7, s.y - size * 0.15);
+    ctx.fillText(`FL${String(Math.round(p.alt_m * 3.28084 / 100)).padStart(3, "0")}`, s.x + size * 0.7, s.y - size * 0.15 + 17);
+  } else {
+    // sunlight: lower = bigger, darker, sharper; higher = smaller, fainter, blurrier
+    ctx.save(); place(s, angle, size);
+    ctx.filter = `blur(${1.5 + h * 9}px)`;
+    ctx.fillStyle = `rgba(${theme.shadow},${0.8 - 0.4 * h + 0.15 * sky.level})`;
+    airliner(ctx);
+    ctx.restore();
+    if (OPT.labels) {
+      ctx.fillStyle = `rgba(${theme.text},.55)`;
+      ctx.font = `13px ${st.font}`;
+      ctx.fillText(`${name}  ${ft(p.alt_m)} ft`, s.x + size * 1.1, s.y + size * 1.1);
+    }
+  }
+  ctx.restore();
 }
 
 let lastFrame = performance.now();
@@ -547,6 +700,7 @@ function frame(nowMs) {
     return;
   }
   drawSky(dt, now);
+  drawOverlay(now);
   if (OPT.grid) {
     ctx.strokeStyle = `rgba(${theme.text},.35)`; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.arc(W / 2, H / 2, Math.min(W, H) / 2 - 1, 0, Math.PI * 2); ctx.stroke();
