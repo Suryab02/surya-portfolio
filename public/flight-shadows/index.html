@@ -141,6 +141,7 @@
     <div class="actions">
       <button class="primary" type="submit">Start</button>
       <button class="secondary" type="button" id="demoBtn">Try demo</button>
+      <button class="secondary" type="button" id="fsBtn" hidden>Start full screen</button>
     </div>
 
     <div class="notes">
@@ -226,6 +227,12 @@ function resize() {
 addEventListener("resize", resize); resize();
 
 let home = null;
+// When the data source is down, planes stay on screen, faded, at their last
+// estimated position instead of vanishing, for up to OUTAGE_KEEP seconds.
+let lastGoodPoll = 0;
+const OUTAGE_KEEP = 600;
+const feedDown = (now) => !OPT.demo && lastGoodPoll > 0 && now - lastGoodPoll > 45;
+const isGone = (p, now) => feedDown(now) ? now - p.lastSeen > OUTAGE_KEEP : now - p.lastSeen > 75;
 // The free plane-data source allows about 500 requests a day, so poll slowly and
 // extrapolate each plane's motion in between. Hidden tabs don't poll at all.
 const POLL_MS = 20000;
@@ -304,6 +311,19 @@ $("demoBtn").onclick = () => {
 };
 addEventListener("dblclick", openSetup);
 
+// Full screen: a button for phones and projector browsers that have no F11,
+// plus the F key while running.
+const canFullscreen = !!(document.fullscreenEnabled && document.documentElement.requestFullscreen);
+$("fsBtn").hidden = !canFullscreen;
+$("fsBtn").onclick = () => {
+  document.documentElement.requestFullscreen().catch(() => { /* refused; carry on windowed */ });
+  $("setupForm").requestSubmit();
+};
+addEventListener("keydown", (e) => {
+  if (e.key !== "f" || !canFullscreen || setupEl.classList.contains("open")) return;
+  if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen().catch(() => {});
+});
+
 // ---------------------------------------------------------------- geometry
 function toKm(lat, lon) {
   return { x: (lon - home.lon) * 111.32 * Math.cos(home.lat * Math.PI / 180), y: (lat - home.lat) * 110.574 };
@@ -351,6 +371,7 @@ async function poll() {
     const d = OPT.demo ? demo.get() : await (await fetch(
       `/api/aircraft?lat=${home.lat.toFixed(2)}&lon=${home.lon.toFixed(2)}&r=${home.radius_km}`)).json();
     const seen = Date.now() / 1000;
+    if (!d.error || d.stale) lastGoodPoll = seen;
     for (const a of d.aircraft) {
       let p = planes.get(a.id);
       if (!p) { p = { dispX: null, dispY: null, dispHdg: a.track, alpha: 0 }; planes.set(a.id, p); }
@@ -419,7 +440,7 @@ function renderFlights() {
   if (!OPT.list || !home) return;
   const now = Date.now() / 1000;
   const list = [...planes.values()]
-    .filter((p) => p.dispX !== null && p.alpha > 0.05 && now - p.lastSeen < 75)
+    .filter((p) => p.dispX !== null && p.alpha > 0.05 && !isGone(p, now))
     .map((p) => ({ p, dist: Math.hypot(p.dispX, p.dispY) }))
     .sort((a, b) => a.dist - b.dist)
     .slice(0, 5);
@@ -545,7 +566,7 @@ function applyStyle() {
   statusEl.style.color = style().status;
   statusEl.style.fontFamily = style().font;
   statusEl.style.fontSize = OPT.style === "radar" ? "17px" : "12px";
-  const listInk = { sun: "rgba(60,40,20,.8)", chart: "#111111", riso: "rgba(29,26,20,.85)", radar: "#00FF41" }[OPT.style];
+  const listInk = { sun: `rgba(${sunInk},.85)`, chart: "#111111", riso: "rgba(29,26,20,.85)", radar: "#00FF41" }[OPT.style];
   Object.assign(flightsEl.style, { color: listInk, fontFamily: style().font,
     fontSize: OPT.style === "radar" ? "18px" : "13px",
     textShadow: OPT.style === "radar" ? "0 0 6px rgba(0,255,65,.6)" : "none" });
@@ -557,12 +578,27 @@ function applyStyle() {
   }
 }
 
+// Keep the screen awake while the projection runs (laptops and phones otherwise
+// dim after a few minutes). The browser drops the lock when the tab is hidden,
+// so it is requested again when the tab comes back.
+let wakeLock = null;
+async function keepAwake() {
+  if (wakeLock || document.hidden || !navigator.wakeLock) return;
+  try {
+    wakeLock = await navigator.wakeLock.request("screen");
+    wakeLock.addEventListener("release", () => { wakeLock = null; });
+  } catch { /* not allowed here (e.g. battery saver); the screen may sleep */ }
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden && home) keepAwake(); });
+
 // ---------------------------------------------------------------- start
 function start(fromClick) {
   home = { lat: OPT.lat, lon: OPT.lon, radius_km: OPT.r };
   planes.clear(); demo.list = []; sky.events = []; sky.nextAt.clear(); sky.storms = [];
   setupEl.classList.remove("open"); document.body.classList.add("running");
   applyStyle();
+  updateSun();
+  keepAwake();
   if (fromClick) ensureAudio();
   clearInterval(pollTimer); poll(); pollTimer = setInterval(() => { if (!document.hidden) poll(); }, OPT.demo ? 1000 : POLL_MS);
   clearInterval(stormTimer); pollStorm(); stormTimer = setInterval(pollStorm, 5 * 60 * 1000);
@@ -581,6 +617,55 @@ function airliner(c) {
   for (const s of [1, -1]) c.ellipse(0.36 * s, 0.0, 0.05, 0.16, 0, 0, Math.PI * 2);
   c.fill();
 }
+// ---------------------------------------------------------------- real sun
+// The Sunlight style follows the sun at the chosen location: warm white by day,
+// gold and rose around sunrise and sunset, blue at twilight, dim moonlight at
+// night. Off when ?theme= picks a fixed colour, or with ?sun=0. Preview any
+// moment with ?sunat=2026-12-01T18:05 (local time).
+const SUN_AUTO = !params.has("theme") && params.get("sun") !== "0";
+const SUN_AT = params.get("sunat");
+const SUN_KEYS = [ // [sun elevation in degrees, inner, outer, label ink, plane shadow]
+  [-90, "#3a4258", "#151a26", "225,230,245", "4,6,12"],
+  [-12, "#3a4258", "#151a26", "225,230,245", "4,6,12"],   // night
+  [-6,  "#6b6f90", "#2d3050", "235,235,250", "10,10,25"],  // blue hour
+  [0,   "#ffb27a", "#b9566d", "60,25,30",    "40,12,20"],  // sunrise / sunset
+  [6,   "#ffd6a0", "#df9a5c", "60,35,20",    "30,16,8"],   // golden hour
+  [20,  "#fff4dc", "#e8c58f", "60,40,20",    "20,14,8"],   // day
+  [90,  "#fff4dc", "#e8c58f", "60,40,20",    "20,14,8"],
+];
+let sunInk = theme.text;
+function sunElevation(lat, lon, date) {
+  const rad = Math.PI / 180, d = date / 86400000 - 10957.5; // days since J2000.0
+  const g = (357.529 + 0.98560028 * d) * rad, q = 280.459 + 0.98564736 * d;
+  const L = (q + 1.915 * Math.sin(g) + 0.020 * Math.sin(2 * g)) * rad;
+  const e = (23.439 - 0.00000036 * d) * rad;
+  const ra = Math.atan2(Math.cos(e) * Math.sin(L), Math.cos(L));
+  const dec = Math.asin(Math.sin(e) * Math.sin(L));
+  const gmst = ((18.697374558 + 24.06570982441908 * d) % 24 + 24) % 24;
+  const ha = (gmst * 15 + lon) * rad - ra;
+  return Math.asin(Math.sin(lat * rad) * Math.sin(dec) + Math.cos(lat * rad) * Math.cos(dec) * Math.cos(ha)) / rad;
+}
+function mixHex(a, b, t) {
+  const pa = parseInt(a.slice(1), 16), pb = parseInt(b.slice(1), 16);
+  const ch = (sh) => Math.round(((pa >> sh) & 255) * (1 - t) + ((pb >> sh) & 255) * t);
+  return "#" + [16, 8, 0].map((sh) => ch(sh).toString(16).padStart(2, "0")).join("");
+}
+const mixRgb = (a, b, t) => a.split(",").map((v, i) => Math.round(+v * (1 - t) + +b.split(",")[i] * t)).join(",");
+function updateSun() {
+  if (!SUN_AUTO || !home) return;
+  const el = sunElevation(home.lat, home.lon, SUN_AT ? new Date(SUN_AT) : new Date());
+  let i = 0;
+  while (i < SUN_KEYS.length - 2 && el > SUN_KEYS[i + 1][0]) i++;
+  const [e0, in0, out0, ink0, sh0] = SUN_KEYS[i], [e1, in1, out1, ink1, sh1] = SUN_KEYS[i + 1];
+  const t = Math.max(0, Math.min(1, (el - e0) / (e1 - e0)));
+  STYLES.sun.bg = [mixHex(in0, in1, t), mixHex(out0, out1, t)];
+  STYLES.sun.ink = mixRgb(sh0, sh1, t);
+  sunInk = mixRgb(ink0, ink1, t);
+  STYLES.sun.status = `rgba(${sunInk},.6)`;
+  if (OPT.style === "sun") applyStyle();
+}
+setInterval(updateSun, 60 * 1000);
+
 function mix(a, b, t) {
   const pa = parseInt(a.slice(1), 16), pb = parseInt(b.slice(1), 16);
   const ch = (s) => Math.round(((pa >> s) & 255) * (1 - t) + ((pb >> s) & 255) * t);
@@ -655,8 +740,9 @@ function drawPlanes(dt, now) {
 
     const dist = Math.hypot(p.dispX, p.dispY);
     const edge = Math.max(0, Math.min(1, (home.radius_km * 1.15 - dist) / (home.radius_km * 0.25)));
-    const stale = now - p.lastSeen > 75;
-    p.alpha += ((stale ? 0 : edge) - p.alpha) * Math.min(1, dt * 1.5);
+    const stale = isGone(p, now);
+    const dim = feedDown(now) && now - p.lastSeen > 30 ? 0.35 : 1;
+    p.alpha += ((stale ? 0 : edge * dim) - p.alpha) * Math.min(1, dt * 1.5);
     if (stale && p.alpha < 0.01) { planes.delete(p.id); continue; }
     if (p.alpha < 0.01) continue;
 
@@ -780,11 +866,11 @@ function renderPlane(p, s, size, angle, h, now) {
     // sunlight: lower = bigger, darker, sharper; higher = smaller, fainter, blurrier
     ctx.save(); place(s, angle, size);
     ctx.filter = `blur(${1.5 + h * 9}px)`;
-    ctx.fillStyle = `rgba(${theme.shadow},${0.8 - 0.4 * h + 0.15 * sky.level})`;
+    ctx.fillStyle = `rgba(${st.ink},${0.8 - 0.4 * h + 0.15 * sky.level})`;
     airliner(ctx);
     ctx.restore();
     if (OPT.labels) {
-      ctx.fillStyle = `rgba(${theme.text},.55)`;
+      ctx.fillStyle = `rgba(${sunInk},.6)`;
       ctx.font = `13px ${st.font}`;
       const rt = routeFor(p.callsign);
       ctx.fillText(`${name}${rt ? `  ${rt.from.code} → ${rt.to.code}` : ""}  ${ft(p.alt_m)} ft`, s.x + size * 1.1, s.y + size * 1.1);
