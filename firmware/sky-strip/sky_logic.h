@@ -116,6 +116,19 @@ inline float flashAmp(const float* offsets, const float* amps, int count, float 
   return a > 1 ? 1 : a;
 }
 
+// Movie mode: a warm, even glow (about 2700 K) at `levelPct` percent.
+inline RGB movieGlowColour(int levelPct) {
+  float k = (levelPct < 5 ? 5 : levelPct > 100 ? 100 : levelPct) / 100.0f;
+  return RGB{255 * k, 150 * k, 70 * k};
+}
+
+// Soften the last few LEDs at each end so the glow fades out instead of stopping.
+inline float movieEdge(int i, int n) {
+  const int fade = 6;
+  int d = i < n - 1 - i ? i : n - 1 - i;
+  return d >= fade ? 1.0f : (d + 1) / (float)(fade + 1);
+}
+
 // Gamma-correct and cap brightness, then convert to 8-bit.
 inline uint8_t toByte(float v, float cap) {
   if (v < 0) v = 0;

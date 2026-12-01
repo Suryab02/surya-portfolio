@@ -46,7 +46,7 @@ jobs:
       - name: Compile
         run: |
           arduino-cli compile \
-            --fqbn esp32:esp32:esp32c3:CDCOnBoot=cdc \
+            --fqbn esp32:esp32:esp32c3:CDCOnBoot=cdc,PartitionScheme=huge_app \
             --additional-urls "$ESP32_INDEX" \
             --warnings default \
             --output-dir build \

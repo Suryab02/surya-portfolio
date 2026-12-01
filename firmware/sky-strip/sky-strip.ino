@@ -8,6 +8,10 @@
 // home Wi-Fi, location and which way you face at the desk.
 // Hold the BOOT button for 3 s while plugging in to redo setup.
 //
+// Modes: Sky (default), Movie (soft still warm glow, no flashes) and Off.
+// Switch from a phone or computer on the same Wi-Fi at http://sky-strip.local,
+// or press the BOOT button once to cycle Sky -> Movie -> Off.
+//
 // Data (all free, fetched directly by the board):
 //   planes     adsb.lol (500 requests/day per home IP -> one request every 3 min,
 //              motion is extrapolated in between), adsb.fi as a backup
@@ -22,6 +26,8 @@
 #include <Adafruit_NeoPixel.h>
 #include <Preferences.h>
 #include <time.h>
+#include <WebServer.h>
+#include <ESPmDNS.h>
 #include "sky_logic.h"
 #include "sky_state.h"  // data types live here so Arduino's auto-generated prototypes can see them
 
@@ -35,6 +41,20 @@ using namespace sky;
 
 Adafruit_NeoPixel strip(NUM_LEDS, LED_PIN, NEO_GRB + NEO_KHZ800);
 Preferences prefs;
+WebServer server(80);
+
+// ---------------------------------------------------------------- modes
+enum Mode : uint8_t { MODE_SKY = 0, MODE_MOVIE = 1, MODE_OFF = 2 };
+const char* MODE_NAMES[] = {"sky", "movie", "off"};
+volatile uint8_t mode = MODE_SKY;
+volatile uint8_t movieLevel = 40;  // 5..100 percent of the brightness cap
+float modeFade[3] = {1, 0, 0};     // cross-fade weights so switching is smooth
+
+void saveMode() {
+  prefs.begin("skystrip", false);
+  prefs.putUChar("mode", mode); prefs.putUChar("movie", movieLevel);
+  prefs.end();
+}
 
 // ---------------------------------------------------------------- settings
 Settings cfg;
@@ -45,6 +65,8 @@ void loadSettings() {
   cfg.lon = prefs.getDouble("lon", cfg.lon);
   cfg.radiusKm = prefs.getFloat("radius", cfg.radiusKm);
   cfg.facingDeg = prefs.getFloat("facing", cfg.facingDeg);
+  mode = prefs.getUChar("mode", MODE_SKY) % 3;
+  movieLevel = constrain(prefs.getUChar("movie", 40), 5, 100);
   prefs.end();
 }
 
@@ -217,6 +239,57 @@ void maybeStrike(const Storm& s, double now) {
   nextStrike = now + max(1.2, -log(1 - random(0, 1000) / 1000.0) * mean);
 }
 
+// ---------------------------------------------------------------- control page
+const char PAGE[] PROGMEM = R"HTML(<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Sky Strip</title><style>
+body{margin:0;background:#fff;color:#111;font:16px/1.4 "Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:420px;padding:24px 20px}h1{font-size:15px;margin:0 0 18px;border-bottom:1px solid #111;padding-bottom:10px}
+.seg{display:flex}.seg button{flex:1;font:inherit;padding:16px 10px;border:1px solid #111;background:#fff;color:#111;text-align:left}
+.seg button+button{border-left:0}.seg button.on{background:#111;color:#fff}
+label{display:block;font-size:12px;color:#6E6E73;margin:22px 0 8px}input[type=range]{width:100%;accent-color:#FF4F00}
+p{font-size:13px;color:#6E6E73;margin:18px 0 0}</style></head><body><main><h1>Sky Strip</h1>
+<div class="seg"><button data-m="sky">Sky</button><button data-m="movie">Movie</button><button data-m="off">Off</button></div>
+<label for="lv">Movie glow brightness</label><input id="lv" type="range" min="5" max="100">
+<p>Sky: planes, lightning and the ISS. Movie: a soft still glow, no flashes. The BOOT button on the board also cycles the modes.</p>
+</main><script>
+const b=[...document.querySelectorAll("button")],lv=document.getElementById("lv");
+const show=s=>{b.forEach(x=>x.classList.toggle("on",x.dataset.m===s.mode));lv.value=s.movie};
+const send=q=>fetch("/set?"+q,{method:"POST"}).then(r=>r.json()).then(show);
+fetch("/status").then(r=>r.json()).then(show);
+b.forEach(x=>x.onclick=()=>send("mode="+x.dataset.m));lv.onchange=()=>send("movie="+lv.value);
+</script></body></html>)HTML";
+
+void sendStatus() {
+  char json[64];
+  snprintf(json, sizeof json, "{\"mode\":\"%s\",\"movie\":%u}", MODE_NAMES[mode], movieLevel);
+  server.send(200, "application/json", json);
+}
+
+void startControlPage() {
+  server.on("/", HTTP_GET, []() { server.send_P(200, "text/html", PAGE); });
+  server.on("/status", HTTP_GET, sendStatus);
+  server.on("/set", HTTP_POST, []() {
+    if (server.hasArg("mode")) {
+      String m = server.arg("mode");
+      for (uint8_t i = 0; i < 3; i++) if (m == MODE_NAMES[i]) mode = i;
+    }
+    if (server.hasArg("movie")) movieLevel = constrain(server.arg("movie").toInt(), 5, 100);
+    saveMode();
+    sendStatus();
+  });
+  server.begin();
+  if (MDNS.begin("sky-strip")) MDNS.addService("http", "tcp", 80);
+}
+
+// BOOT button: a short press cycles Sky -> Movie -> Off.
+void checkButton() {
+  static bool wasDown = false; static unsigned long downAt = 0;
+  bool down = digitalRead(BOOT_PIN) == LOW;
+  if (down && !wasDown) downAt = millis();
+  if (!down && wasDown && millis() - downAt > 40 && millis() - downAt < 1500) { mode = (mode + 1) % 3; saveMode(); }
+  wasDown = down;
+}
+
 // ---------------------------------------------------------------- setup
 void showStatus(uint8_t r, uint8_t g, uint8_t b) {  // a few dim LEDs in the middle
   strip.clear();
@@ -269,6 +342,8 @@ void setup() {
   configTime(0, 0, "pool.ntp.org", "time.google.com");
   showStatus(0, 30, 0);  // green = connected
   delay(800);
+  startControlPage();
+  for (int i = 0; i < 3; i++) modeFade[i] = i == mode ? 1 : 0;
   xTaskCreate(networkTask, "net", 12288, nullptr, 1, nullptr);
 }
 
@@ -276,6 +351,8 @@ void setup() {
 RGB leds[NUM_LEDS];
 
 void loop() {
+  server.handleClient();
+  checkButton();
   double now = nowUnix();
   for (auto& l : leds) l = {0, 0, 0};
 
@@ -321,6 +398,16 @@ void loop() {
 
   // a single dim red LED at the left end when the data is unreachable
   if (!online) leds[0] = {80, 0, 0};
+
+  // cross-fade between modes over about half a second
+  for (int i = 0; i < 3; i++) modeFade[i] += ((i == mode ? 1.0f : 0.0f) - modeFade[i]) * 0.08f;
+  RGB warm = movieGlowColour(movieLevel);
+  for (int i = 0; i < NUM_LEDS; i++) {
+    float edge = movieEdge(i, NUM_LEDS);
+    leds[i].r = leds[i].r * modeFade[MODE_SKY] + warm.r * edge * modeFade[MODE_MOVIE];
+    leds[i].g = leds[i].g * modeFade[MODE_SKY] + warm.g * edge * modeFade[MODE_MOVIE];
+    leds[i].b = leds[i].b * modeFade[MODE_SKY] + warm.b * edge * modeFade[MODE_MOVIE];
+  }
 
   for (int i = 0; i < NUM_LEDS; i++)
     strip.setPixelColor(i, toByte(leds[i].r, BRIGHTNESS_CAP), toByte(leds[i].g, BRIGHTNESS_CAP), toByte(leds[i].b, BRIGHTNESS_CAP));

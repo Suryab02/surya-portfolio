@@ -67,6 +67,13 @@ int main() {
   float off[1] = {0}, amp[1] = {1};
   CHECK(flashAmp(off, amp, 1, 0) > 0.99f && flashAmp(off, amp, 1, 0.5f) < 0.01f, "flash peaks then fades");
 
+  // Movie mode
+  RGB w = movieGlowColour(100), w5 = movieGlowColour(0);
+  CHECK(w.r > w.g && w.g > w.b, "movie glow is warm (red > green > blue)");
+  CHECK(near(w5.r, 255 * 0.05f, 0.01f), "movie brightness never below 5%");
+  CHECK(movieEdge(0, N) < movieEdge(3, N) && movieEdge(30, N) == 1.0f && near(movieEdge(59, N), movieEdge(0, N), 1e-6f),
+        "movie glow fades at both ends, full in the middle");
+
   printf(failures ? "\n%d FAILED\n" : "\nall passed\n", failures);
   return failures ? 1 : 0;
 }
