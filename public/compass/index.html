@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Sky Compass</title>
+<meta name="description" content="Point your phone at planes overhead, the ISS, or any compass direction.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=VT323&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/satellite.js@5.0.0/dist/satellite.min.js"></script>
+<style>
+  /* Retro-Futuristic (terminal): pitch black, VT323, phosphor green + amber, scanlines. */
+  :root { --bg: #0A0014; --green: #00FF41; --amber: #FFB000; --dim: rgba(0,255,65,.55); --faint: rgba(0,255,65,.18); }
+  html, body { margin: 0; background: var(--bg); color: var(--green); font: 22px/1.25 VT323, "Courier New", monospace; }
+  body::after { content: ""; position: fixed; inset: 0; pointer-events: none;
+    background: repeating-linear-gradient(0deg, rgba(0,0,0,.28) 0 1px, transparent 1px 3px); }
+  main { max-width: 520px; margin: 0 auto; padding: 18px 16px 60px; }
+  header { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 4px 16px;
+           border-bottom: 1px solid var(--faint); padding-bottom: 8px; }
+  header a { font-size: 18px; }
+  h1 { font-size: 28px; font-weight: 400; margin: 0; text-shadow: 0 0 8px rgba(0,255,65,.6); }
+  a { color: var(--dim); }
+  .tabs { display: flex; margin: 16px 0 4px; }
+  .tabs button { flex: 1; font: inherit; font-size: 22px; padding: 8px 4px; background: transparent; color: var(--green);
+                 border: 1px solid var(--green); cursor: pointer; }
+  .tabs button + button { border-left: 0; }
+  .tabs button[aria-selected="true"] { background: var(--green); color: var(--bg); }
+  .status { margin: 14px 0 6px; min-height: 5.5em; }
+  .big { font-size: 40px; line-height: 1.05; color: var(--amber); text-shadow: 0 0 10px rgba(255,176,0,.6); }
+  .mid { font-size: 25px; }
+  .small { font-size: 19px; color: var(--dim); }
+  .dial { display: block; width: min(80vw, 340px); height: auto; margin: 8px auto 4px; }
+  .instr { text-align: center; font-size: 28px; min-height: 2.4em; text-shadow: 0 0 8px rgba(0,255,65,.5); }
+  .instr.on { color: var(--amber); text-shadow: 0 0 10px rgba(255,176,0,.7); }
+  .start { font: inherit; font-size: 24px; color: var(--bg); background: var(--green); border: 0; padding: 10px 18px; cursor: pointer;
+           display: block; margin: 6px auto; box-shadow: 0 0 12px rgba(0,255,65,.5); }
+  .ghost { font: inherit; font-size: 20px; background: transparent; color: var(--green); border: 1px solid var(--green); padding: 8px 14px; cursor: pointer; }
+  h2 { font-size: 22px; font-weight: 400; margin: 22px 0 6px; border-bottom: 1px solid var(--faint); padding-bottom: 4px; }
+  .list { list-style: none; margin: 0; padding: 0; }
+  .list li { border-bottom: 1px solid var(--faint); }
+  .list button { all: unset; box-sizing: border-box; display: block; width: 100%; padding: 9px 6px; cursor: pointer; }
+  .list button[aria-pressed="true"] { background: rgba(255,176,0,.12); outline: 1px solid var(--amber); }
+  .list b { font-weight: 400; color: var(--amber); }
+  .dirs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .dirs button { font: inherit; font-size: 24px; padding: 12px 0; background: transparent; color: var(--green); border: 1px solid var(--green); cursor: pointer; }
+  .dirs button[aria-pressed="true"] { background: var(--amber); border-color: var(--amber); color: var(--bg); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Sky Compass</h1><a href="/flight-shadows">Flight Shadows</a></header>
+
+  <div class="tabs" role="tablist" aria-label="What to point at">
+    <button role="tab" data-mode="plane" aria-selected="false">Planes</button>
+    <button role="tab" data-mode="iss" aria-selected="false">ISS</button>
+    <button role="tab" data-mode="dir" aria-selected="false">Directions</button>
+  </div>
+
+  <section class="status" aria-live="polite">
+    <div id="statusTop" class="small"></div>
+    <div id="statusBig" class="big"></div>
+    <div id="statusMid" class="mid"></div>
+    <div id="statusSmall" class="small"></div>
+  </section>
+
+  <svg class="dial" viewBox="-110 -110 220 220" aria-label="Compass: the amber mark is where to look">
+    <g id="rose">
+      <circle r="96" fill="none" stroke="rgba(0,255,65,.35)" stroke-width="1.2"/>
+      <circle r="64" fill="none" stroke="rgba(0,255,65,.15)" stroke-width="1"/>
+      <circle r="32" fill="none" stroke="rgba(0,255,65,.15)" stroke-width="1"/>
+      <g id="ticks"></g>
+      <g id="target">
+        <line x1="0" y1="0" x2="0" y2="-88" stroke="#FFB000" stroke-width="2.5" style="filter: drop-shadow(0 0 4px #FFB000)"/>
+        <circle cx="0" cy="-88" r="7" fill="#FFB000" style="filter: drop-shadow(0 0 6px #FFB000)"/>
+      </g>
+    </g>
+    <!-- fixed pointer: the direction the top of your phone points -->
+    <path d="M0,-108 L-7,-96 L7,-96 Z" fill="#00FF41"/>
+    <circle r="3" fill="#00FF41"/>
+  </svg>
+  <div id="instr" class="instr"></div>
+  <button class="start" id="startCompass" type="button">Start compass</button>
+  <div id="compassNote" class="small" style="text-align:center"></div>
+
+  <section id="panel-plane" hidden>
+    <h2>Planes near you</h2>
+    <ol class="list" id="planeList"><li class="small" style="padding:9px 6px">Loading planes</li></ol>
+  </section>
+  <section id="panel-iss" hidden>
+    <h2>Next ISS passes you can see</h2>
+    <ol class="list" id="passes"><li class="small" style="padding:9px 6px">Calculating</li></ol>
+  </section>
+  <section id="panel-dir" hidden>
+    <h2>Pick a direction</h2>
+    <div class="dirs" id="dirs"></div>
+  </section>
+
+  <p class="small" id="where" style="margin-top:20px"></p>
+  <button class="ghost" id="useHere" type="button">Use my current location</button>
+  <p class="small">Hold your phone flat, screen up, top pointing away from you. Planes: adsb.lol / adsb.fi, routes: adsbdb.com,
+    ISS orbit: wheretheiss.at.</p>
+</main>
+
+<script>
+const S = window.satellite;
+const DIRS = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"];
+const SHORT = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+const dirName = (az) => DIRS[Math.round(((az % 360) + 360) % 360 / 45) % 8];
+const rad = Math.PI / 180, deg = 180 / Math.PI;
+const $ = (id) => document.getElementById(id);
+const ft = (m) => Math.round(m * 3.28084 / 100) * 100;
+
+// ---------- location: saved by Flight Shadows on this site, else Hyderabad until asked
+let saved = {};
+try { saved = JSON.parse(localStorage.getItem("flightShadows") || "{}"); } catch { /* storage blocked */ }
+let home = saved.lat !== undefined && Number.isFinite(+saved.lat)
+  ? { lat: +saved.lat, lon: +saved.lon, source: "your Flight Shadows location" }
+  : { lat: 17.4399, lon: 78.4983, source: "Hyderabad (default)" };
+const observer = () => ({ latitude: home.lat * rad, longitude: home.lon * rad, height: 0.5 });
+function lookAt(lat, lon, altKm) { // direction and height of anything in the sky
+  const la = S.ecfToLookAngles(observer(), S.geodeticToEcf({ latitude: lat * rad, longitude: lon * rad, height: altKm }));
+  return { az: (la.azimuth * deg + 360) % 360, el: la.elevation * deg };
+}
+function heightWords(el) {
+  return el > 70 ? "almost straight overhead" : el > 45 ? "high, over halfway up" : el > 25 ? "about a third of the way up" : "low, just above the horizon";
+}
+
+// ---------- what we're pointing at
+let mode = "plane", selectedPlane = null, selectedDir = 315, target = null;
+const params = new URLSearchParams(location.search);
+if (location.pathname.startsWith("/iss") || params.get("target") === "iss") mode = "iss";
+else if (params.get("target") === "dir") mode = "dir";
+function setMode(m) {
+  mode = m;
+  for (const b of document.querySelectorAll(".tabs button")) b.setAttribute("aria-selected", String(b.dataset.mode === m));
+  for (const k of ["plane", "iss", "dir"]) $(`panel-${k}`).hidden = k !== m;
+  render();
+}
+for (const b of document.querySelectorAll(".tabs button")) b.onclick = () => setMode(b.dataset.mode);
+
+// ---------- directions
+$("dirs").innerHTML = SHORT.map((s, i) => `<button type="button" data-az="${i * 45}" aria-pressed="false">${s}</button>`).join("");
+for (const b of $("dirs").querySelectorAll("button")) b.onclick = () => { selectedDir = +b.dataset.az; render(); };
+
+// ---------- planes (same data as Flight Shadows; refreshed every 20 s)
+let planes = [];
+const routes = new Map();
+try { for (const [k, v] of Object.entries(JSON.parse(localStorage.getItem("flightShadowsRoutes") || "{}"))) routes.set(k, v); } catch { /* ignore */ }
+const routeFor = (cs) => { const v = routes.get(cs); return v && v !== "pending" ? v.r : null; };
+async function lookupRoute(cs) {
+  if (!cs || routes.has(cs)) return;
+  routes.set(cs, "pending");
+  try {
+    const r = await fetch(`https://api.adsbdb.com/v0/callsign/${encodeURIComponent(cs)}`);
+    if (!r.ok && r.status !== 404) { routes.delete(cs); return; }
+    const f = (await r.json())?.response?.flightroute;
+    const end = (a) => ({ code: a?.iata_code || a?.icao_code || "", city: a?.municipality || a?.name || "" });
+    routes.set(cs, { at: Date.now(), r: f ? { from: end(f.origin), to: end(f.destination), airline: f.airline?.name || "" } : null });
+    const out = {}; for (const [k, v] of routes) if (v !== "pending") out[k] = v;
+    try { localStorage.setItem("flightShadowsRoutes", JSON.stringify(out)); } catch { /* ignore */ }
+  } catch { routes.delete(cs); }
+}
+async function loadPlanes() {
+  if (document.hidden) return;
+  try {
+    const d = await (await fetch(`/api/aircraft?lat=${home.lat.toFixed(2)}&lon=${home.lon.toFixed(2)}&r=40`)).json();
+    planes = d.aircraft || [];
+    for (const p of planes) await lookupRoute(p.callsign);
+  } catch { /* keep the last list */ }
+  renderPlaneList();
+}
+function planeNow(p, nowS) { // extrapolate along its track, at most 2 minutes
+  const dt = Math.min(120, Math.max(0, nowS - p.t)), dKm = p.speed_ms * dt / 1000, tr = p.track * rad;
+  const lat = p.lat + dKm * Math.cos(tr) / 110.574, lon = p.lon + dKm * Math.sin(tr) / (111.32 * Math.cos(p.lat * rad));
+  const dist = Math.hypot((lon - home.lon) * 111.32 * Math.cos(home.lat * rad), (lat - home.lat) * 110.574);
+  return { ...lookAt(lat, lon, p.alt_m / 1000), dist };
+}
+function routeText(p) {
+  const r = routeFor(p.callsign);
+  return r ? `${r.from.city || r.from.code} → ${r.to.city || r.to.code}` : routes.get(p.callsign) === "pending" ? "Looking up route" : "Route unknown";
+}
+function renderPlaneList() {
+  const ol = $("planeList"), nowS = Date.now() / 1000;
+  const rows = planes.map((p) => ({ p, at: planeNow(p, nowS) })).filter((x) => x.at.el > 0).sort((a, b) => a.at.dist - b.at.dist);
+  ol.replaceChildren();
+  if (!rows.length) { ol.innerHTML = '<li class="small" style="padding:9px 6px">No planes above your horizon within 40 km right now.</li>'; return; }
+  for (const { p, at } of rows.slice(0, 8)) {
+    const li = document.createElement("li"), btn = document.createElement("button");
+    btn.type = "button"; btn.setAttribute("aria-pressed", String(selectedPlane === p.id));
+    const b = document.createElement("b"); b.textContent = p.callsign || p.id;
+    const r = routeFor(p.callsign);
+    btn.append(b, r?.airline ? ` · ${r.airline}` : "");
+    const s1 = document.createElement("div"); s1.textContent = routeText(p);
+    const s2 = document.createElement("div"); s2.className = "small";
+    s2.textContent = `${Math.round(at.dist)} km away · ${ft(p.alt_m).toLocaleString("en-US")} ft · in the ${dirName(at.az)}`;
+    btn.append(s1, s2);
+    btn.onclick = () => { selectedPlane = p.id; renderPlaneList(); render(); };
+    li.append(btn); ol.append(li);
+  }
+}
+
+// ---------- ISS
+let satrec = null, passes = [];
+async function loadTle() {
+  let tle = null;
+  try {
+    const r = await fetch("https://api.wheretheiss.at/v1/satellites/25544/tles");
+    if (r.ok) { tle = await r.json(); try { localStorage.setItem("issTle", JSON.stringify(tle)); } catch { /* ignore */ } }
+  } catch { /* offline: use the cached copy */ }
+  if (!tle) { try { tle = JSON.parse(localStorage.getItem("issTle") || "null"); } catch { /* ignore */ } }
+  if (tle) satrec = S.twoline2satrec(tle.line1, tle.line2);
+}
+function sunEci(date) {
+  const d = date / 86400000 - 10957.5, g = (357.529 + 0.98560028 * d) * rad, q = 280.459 + 0.98564736 * d;
+  const L = (q + 1.915 * Math.sin(g) + 0.020 * Math.sin(2 * g)) * rad, e = (23.439 - 0.00000036 * d) * rad, AU = 149597870.7;
+  return { x: AU * Math.cos(L), y: AU * Math.cos(e) * Math.sin(L), z: AU * Math.sin(e) * Math.sin(L) };
+}
+const sunElevation = (date) => S.ecfToLookAngles(observer(), S.eciToEcf(sunEci(date), S.gstime(date))).elevation * deg;
+function sunlit(p, date) {
+  const s = sunEci(date), sl = Math.hypot(s.x, s.y, s.z), u = { x: s.x / sl, y: s.y / sl, z: s.z / sl };
+  const dot = p.x * u.x + p.y * u.y + p.z * u.z;
+  return dot > 0 || Math.hypot(p.x - dot * u.x, p.y - dot * u.y, p.z - dot * u.z) > 6371;
+}
+function issAt(date) {
+  const pv = S.propagate(satrec, date);
+  if (!pv.position) return null;
+  const look = S.ecfToLookAngles(observer(), S.eciToEcf(pv.position, S.gstime(date)));
+  return { az: (look.azimuth * deg + 360) % 360, el: look.elevation * deg, sunlit: sunlit(pv.position, date) };
+}
+function findPasses(days = 10) { // visible part: above 10 deg, ISS sunlit, your sky dark
+  const out = []; let cur = null; const start = Date.now() - 15 * 60e3;
+  for (let t = 0; t < days * 86400; t += 15) {
+    const date = new Date(start + t * 1000), p = issAt(date);
+    if (!p) continue;
+    if (p.el > 10 && p.sunlit && sunElevation(date) < -6) {
+      if (!cur) cur = { start: date, startAz: p.az, max: p.el };
+      if (p.el > cur.max) cur.max = p.el;
+      cur.end = date; cur.endAz = p.az;
+    } else if (cur) { if (cur.end - cur.start >= 60e3) out.push(cur); cur = null; }
+  }
+  return out.filter((p) => p.end > Date.now());
+}
+const fmtTime = (d) => d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+function fmtDay(d) {
+  if (d.toDateString() === new Date().toDateString()) return "Today";
+  if (d.toDateString() === new Date(Date.now() + 86400e3).toDateString()) return "Tomorrow";
+  return d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+}
+function countdown(ms) { const m = Math.round(ms / 60000), h = Math.floor(m / 60); return h ? `in ${h} h ${m % 60} min` : `in ${m} min`; }
+function renderPasses() {
+  const ol = $("passes"); ol.replaceChildren();
+  if (!satrec) { ol.innerHTML = '<li class="small" style="padding:9px 6px">Couldn\'t load the ISS orbit. Check your internet and reload.</li>'; return; }
+  if (!passes.length) { ol.innerHTML = '<li class="small" style="padding:9px 6px">None in the next 10 days.</li>'; return; }
+  for (const p of passes.slice(0, 6)) {
+    const li = document.createElement("li"), div = document.createElement("div"); div.style.padding = "9px 6px";
+    const b = document.createElement("b"); b.textContent = `${fmtDay(p.start)} ${fmtTime(p.start)}`;
+    const s = document.createElement("div"); s.className = "small";
+    s.textContent = `${dirName(p.startAz)} → ${dirName(p.endAz)} · ${Math.round(p.max)}° max · about ${Math.max(1, Math.round((p.end - p.start) / 60000))} min`;
+    div.append(b, s); li.append(div); ol.append(li);
+  }
+}
+
+// ---------- status + target for the current mode
+function status(top, big, mid, small) { $("statusTop").textContent = top; $("statusBig").textContent = big; $("statusMid").textContent = mid; $("statusSmall").textContent = small; }
+function render() {
+  const now = new Date();
+  if (mode === "dir") {
+    for (const b of $("dirs").querySelectorAll("button")) b.setAttribute("aria-pressed", String(+b.dataset.az === selectedDir));
+    const name = dirName(selectedDir);
+    status("Direction", name[0].toUpperCase() + name.slice(1), `${selectedDir}° on the compass`, "");
+    target = { az: selectedDir, el: null };
+  } else if (mode === "plane") {
+    const p = planes.find((x) => x.id === selectedPlane);
+    if (!p) { status("Pick a plane from the list below", "", "", ""); target = null; return; }
+    const at = planeNow(p, now / 1000), r = routeFor(p.callsign);
+    if (at.el <= 0) { status(`${p.callsign || p.id}`, "Gone below your horizon", "", "Pick another plane."); target = null; return; }
+    status(`${p.callsign || p.id}${r?.airline ? ` · ${r.airline}` : ""}`, routeText(p),
+           `${Math.round(at.dist)} km away · ${ft(p.alt_m).toLocaleString("en-US")} ft`, `${Math.round(at.el)}° up, ${heightWords(at.el)}`);
+    target = { az: at.az, el: at.el };
+  } else {
+    if (!satrec) { status("Couldn't load the ISS orbit", "", "", "Check your internet and reload."); target = null; return; }
+    const live = issAt(now), next = passes.find((p) => p.end > now);
+    if (live && live.el > 0 && live.sunlit && sunElevation(now) < -6) {
+      status("ISS is up and visible now", `${Math.round(live.el)}° high`, `in the ${dirName(live.az)}`, "Go and look: a bright, steady dot.");
+      target = { az: live.az, el: live.el };
+    } else if (next) {
+      status(live && live.el > 0 ? `ISS is up (${Math.round(live.el)}° ${dirName(live.az)}) but can't be seen right now. Next pass you can see:` : "Next ISS pass you can see",
+             `${fmtDay(next.start)} ${fmtTime(next.start)}`, `appears in the ${dirName(next.startAz)}, ${heightWords(next.max)}`,
+             `${countdown(next.start - now)} · about ${Math.max(1, Math.round((next.end - next.start) / 60000))} min · leaves in the ${dirName(next.endAz)}`);
+      target = { az: next.startAz, el: 10, rises: true };
+    } else { status("No visible ISS passes in the next 10 days", "", "", ""); target = null; }
+  }
+}
+
+// ---------- compass
+let heading = null, smoothHeading = null;
+function onOrientation(e) {
+  let h = null;
+  if (typeof e.webkitCompassHeading === "number") h = e.webkitCompassHeading;     // iPhone
+  else if (e.absolute && typeof e.alpha === "number") h = (360 - e.alpha) % 360;   // Android
+  if (h === null) return;
+  heading = (h + ((screen.orientation && screen.orientation.angle) || 0) + 360) % 360;
+}
+async function startCompass() {
+  // iPhone (and some Chrome builds) ask permission first; listen whatever the answer,
+  // since some browsers report "denied" yet still send readings.
+  let refused = false;
+  try {
+    if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function")
+      refused = (await DeviceOrientationEvent.requestPermission()) !== "granted";
+  } catch { /* no permission API */ }
+  addEventListener("deviceorientationabsolute", onOrientation);
+  addEventListener("deviceorientation", onOrientation);
+  $("startCompass").hidden = true;
+  $("compassNote").textContent = "Hold your phone flat, screen up, top pointing away from you.";
+  setTimeout(() => {
+    if (heading !== null) return;
+    $("startCompass").hidden = false;
+    $("compassNote").textContent = refused
+      ? "Compass access was refused. On iPhone: Settings, Safari, allow Motion & Orientation Access, then try again."
+      : "No compass found. Open this page on your phone.";
+  }, 2500);
+}
+$("startCompass").onclick = startCompass;
+(() => {
+  let g = "";
+  for (let a = 0; a < 360; a += 15) {
+    const major = a % 90 === 0, r1 = major ? 84 : 90;
+    g += `<line x1="0" y1="-${r1}" x2="0" y2="-96" stroke="rgba(0,255,65,${major ? .9 : .4})" stroke-width="${major ? 2 : 1}" transform="rotate(${a})"/>`;
+  }
+  for (const [l, a] of [["N", 0], ["E", 90], ["S", 180], ["W", 270]])
+    g += `<text class="card" data-a="${a}" x="0" y="-68" fill="${l === "N" ? "#FFB000" : "#00FF41"}" font-family="VT323, monospace" font-size="18" text-anchor="middle" dominant-baseline="middle">${l}</text>`;
+  $("ticks").innerHTML = g;
+})();
+function drawDial() {
+  requestAnimationFrame(drawDial);
+  if (heading !== null) {
+    if (smoothHeading === null) smoothHeading = heading;
+    smoothHeading = (smoothHeading + (((heading - smoothHeading + 540) % 360) - 180) * 0.15 + 360) % 360;
+  }
+  const h = smoothHeading ?? 0;
+  $("rose").setAttribute("transform", `rotate(${-h})`);
+  for (const t of document.querySelectorAll(".card")) { const a = +t.dataset.a; t.setAttribute("transform", `rotate(${a}) rotate(${h - a} 0 -68)`); }
+  $("target").style.display = target ? "" : "none";
+  const instr = $("instr");
+  if (!target) { instr.textContent = ""; instr.classList.remove("on"); return; }
+  $("target").setAttribute("transform", `rotate(${target.az})`);
+  if (smoothHeading === null) { instr.classList.remove("on"); instr.textContent = `Face ${dirName(target.az)} (${Math.round(target.az)}°)`; return; }
+  const off = ((target.az - h + 540) % 360) - 180;
+  if (Math.abs(off) <= 12) {
+    instr.classList.add("on");
+    instr.textContent = target.el === null ? "Facing it."
+      : target.rises ? "Facing it. It rises from just above the horizon here."
+      : `Facing it. Now look up ${Math.round(target.el)}°, ${heightWords(target.el)}.`;
+  } else { instr.classList.remove("on"); instr.textContent = `Turn ${off > 0 ? "right" : "left"} ${Math.round(Math.abs(off))}°`; }
+}
+
+// ---------- start
+function whereText() { $("where").textContent = `Location: ${home.lat.toFixed(2)}, ${home.lon.toFixed(2)} (${home.source}).`; }
+async function recomputeIss() { if (satrec) passes = findPasses(); renderPasses(); render(); }
+$("useHere").onclick = () => {
+  if (!navigator.geolocation) return;
+  $("useHere").textContent = "Finding you";
+  navigator.geolocation.getCurrentPosition((p) => {
+    home = { lat: p.coords.latitude, lon: p.coords.longitude, source: "your current location" };
+    $("useHere").textContent = "Use my current location"; whereText(); loadPlanes(); recomputeIss();
+  }, () => { $("useHere").textContent = "Couldn't get your location"; }, { timeout: 10000 });
+};
+whereText();
+setMode(mode);
+requestAnimationFrame(drawDial);
+loadPlanes(); setInterval(loadPlanes, 20000);
+setInterval(() => { render(); if (mode === "plane") renderPlaneList(); }, 1000);
+(async () => { await loadTle(); await recomputeIss(); setInterval(recomputeIss, 10 * 60 * 1000); })();
+</script>
+</body>
+</html>

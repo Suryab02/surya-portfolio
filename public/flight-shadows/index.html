@@ -18,6 +18,10 @@
   #status { position: fixed; left: 16px; bottom: 12px; font: 12px/1.3 var(--sans);
             letter-spacing: .01em; color: rgba(70, 60, 50, .6); pointer-events: none; }
 
+  #miniCompass { position: fixed; top: 14px; right: 14px; width: 64px; height: 64px; padding: 0; border: 0;
+                 background: transparent; cursor: pointer; z-index: 1; color: inherit; }
+  #miniCompass svg { width: 100%; height: 100%; display: block; }
+  #miniCompassNote { position: fixed; top: 82px; right: 10px; font: 12px var(--sans); text-align: right; pointer-events: none; }
   #flights { position: fixed; top: 16px; left: 16px; margin: 0; padding: 0; list-style: none; pointer-events: none;
              max-width: min(360px, 70vw); font: 13px/1.35 var(--sans); }
   #flights li { margin: 0 0 10px; }
@@ -86,6 +90,17 @@
 <canvas id="c"></canvas>
 <div id="status"></div>
 <ol id="flights" aria-live="polite"></ol>
+<button id="miniCompass" type="button" aria-label="Compass. Tap to turn the radar with your phone.">
+  <svg viewBox="-34 -34 68 68" aria-hidden="true">
+    <circle r="30" fill="none" stroke="currentColor" stroke-opacity=".45" stroke-width="1.5"/>
+    <g id="mcNeedle">
+      <path d="M0,-17 L5,1 L-5,1 Z" fill="currentColor"/>
+      <path d="M0,17 L5,1 L-5,1 Z" fill="currentColor" fill-opacity=".3"/>
+      <text x="0" y="-24" font-size="11" font-weight="700" fill="currentColor" text-anchor="middle" dominant-baseline="middle" id="mcN">N</text>
+    </g>
+  </svg>
+</button>
+<div id="miniCompassNote"></div>
 
 <div id="setup">
   <form class="panel" id="setupForm" novalidate>
@@ -147,7 +162,8 @@
     <div class="notes">
       Planes flying over this location appear on the ceiling, lower ones larger.
       During a thunderstorm the ceiling darkens and flashes from the storm's direction.
-      Double-click anywhere to return here.<br>
+      Double-click anywhere to return here. To find a plane or the ISS in the real sky, use the
+      <a href="/compass">Sky Compass</a> on your phone.<br>
       Planes: <a href="https://adsb.lol" target="_blank" rel="noopener">adsb.lol</a> (ODbL) and
       <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a> ·
       Weather: <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo.com</a> (CC BY 4.0) ·
@@ -329,9 +345,13 @@ addEventListener("keydown", (e) => {
 function toKm(lat, lon) {
   return { x: (lon - home.lon) * 111.32 * Math.cos(home.lat * Math.PI / 180), y: (lat - home.lat) * 110.574 };
 }
+// Heading-up mode: the mini compass (top right) makes the radar turn with the
+// phone, so the top of the screen is the direction the phone points.
+let followPhone = false, phoneHeading = null, shownHeading = 0;
 function orient(x, y) {
   if (OPT.mirror) x = -x;
-  const r = -OPT.rotate * Math.PI / 180;
+  const extra = followPhone && phoneHeading !== null ? (OPT.mirror ? shownHeading : -shownHeading) : 0;
+  const r = -(OPT.rotate + extra) * Math.PI / 180;
   return { x: x * Math.cos(r) - y * Math.sin(r), y: x * Math.sin(r) + y * Math.cos(r) };
 }
 function toScreen(xKm, yKm) {
@@ -841,6 +861,53 @@ function drawIss(now) {
   ctx.restore();
 }
 
+// ---------------------------------------------------------------- mini compass
+const mc = document.getElementById("miniCompass"), mcNote = document.getElementById("miniCompassNote");
+function onPhoneOrientation(e) {
+  let h = null;
+  if (typeof e.webkitCompassHeading === "number") h = e.webkitCompassHeading;     // iPhone
+  else if (e.absolute && typeof e.alpha === "number") h = (360 - e.alpha) % 360;   // Android
+  if (h !== null) phoneHeading = (h + ((screen.orientation && screen.orientation.angle) || 0) + 360) % 360;
+}
+let listening = false;
+async function toggleFollow() {
+  if (followPhone) { followPhone = false; mcNote.textContent = ""; return; }
+  let refused = false;
+  if (!listening) {
+    try {
+      if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function")
+        refused = (await DeviceOrientationEvent.requestPermission()) !== "granted";
+    } catch { /* no permission API */ }
+    addEventListener("deviceorientationabsolute", onPhoneOrientation);
+    addEventListener("deviceorientation", onPhoneOrientation);
+    listening = true;
+  }
+  followPhone = true;
+  mcNote.textContent = "Turning with your phone";
+  setTimeout(() => {
+    if (phoneHeading !== null || !followPhone) return;
+    followPhone = false;
+    mcNote.textContent = refused ? "Compass access refused" : "No compass on this device";
+    setTimeout(() => { if (!followPhone) mcNote.textContent = ""; }, 4000);
+  }, 2500);
+}
+mc.addEventListener("click", (e) => { e.stopPropagation(); toggleFollow(); });
+mc.addEventListener("dblclick", (e) => e.stopPropagation()); // don't open setup
+function drawMiniCompass(dt) {
+  if (phoneHeading !== null) { // smooth, taking the short way round
+    shownHeading = (shownHeading + (((phoneHeading - shownHeading + 540) % 360) - 180) * Math.min(1, dt * 6) + 360) % 360;
+  }
+  const n = orient(0, 1); // where north is on screen right now
+  const a = Math.atan2(n.x, n.y) * 180 / Math.PI;
+  document.getElementById("mcNeedle").setAttribute("transform", `rotate(${a})`);
+  document.getElementById("mcN").setAttribute("transform", `rotate(${-a} 0 -24)`);
+  const ink = OPT.style === "radar" ? "#00FF41" : OPT.style === "chart" ? "#E4002B" : `rgb(${OPT.style === "sun" ? sunInk : style().ink})`;
+  mc.style.color = ink; mcNote.style.color = ink; mcNote.style.fontFamily = style().font;
+  mcNote.style.fontSize = OPT.style === "radar" ? "17px" : "12px";
+  mc.style.filter = OPT.style === "radar" ? "drop-shadow(0 0 4px rgba(0,255,65,.6))" : "none";
+  mc.style.opacity = followPhone ? "1" : ".7";
+}
+
 // ---------------------------------------------------------------- styles
 const ft = (m) => Math.round(m * 3.28084 / 100) * 100;
 const RADAR_PERIOD = 4; // seconds per sweep
@@ -974,6 +1041,7 @@ function frame(nowMs) {
     ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
     return;
   }
+  drawMiniCompass(dt);
   drawSky(dt, now);
   drawOverlay(now);
   drawIss(now);
