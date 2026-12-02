@@ -10,6 +10,10 @@
       "destination": "/sky-strip/index.html"
     },
     {
+      "source": "/iss",
+      "destination": "/iss/index.html"
+    },
+    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }
