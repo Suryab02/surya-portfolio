@@ -15,7 +15,7 @@
     },
     {
       "source": "/iss",
-      "destination": "/compass/index.html"
+      "destination": "/compass/"
     },
     {
       "source": "/((?!api/).*)",
