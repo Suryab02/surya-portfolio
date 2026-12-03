@@ -10,14 +10,6 @@
       "destination": "/sky-strip/index.html"
     },
     {
-      "source": "/compass",
-      "destination": "/compass/index.html"
-    },
-    {
-      "source": "/iss",
-      "destination": "/compass/"
-    },
-    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }
