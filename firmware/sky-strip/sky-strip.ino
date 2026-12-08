@@ -36,6 +36,11 @@
 #define BOOT_PIN 9
 #define BRIGHTNESS_CAP 64   // of 255: keeps 60 LEDs well under 1 A, fine for a phone charger
 #define MAX_PLANES 24
+#define FW_VERSION "1.0.1"
+// ESP32-C3 SuperMini boards have a badly matched antenna: at full power their
+// access point often doesn't appear and connections fail. 8.5 dBm is the
+// widely used fix and still covers a room.
+#define WIFI_TX_POWER WIFI_POWER_8_5dBm
 
 using namespace sky;
 
@@ -308,6 +313,10 @@ void runSetupPortal(bool force) {
   WiFiManagerParameter pFace("facing", "Direction you face at the desk, degrees (N=0, E=90, S=180, W=270)", facing, 7);
   wm.addParameter(&pLat); wm.addParameter(&pLon); wm.addParameter(&pRad); wm.addParameter(&pFace);
   wm.setTitle("Sky Strip setup");
+  wm.setAPCallback([](WiFiManager*) {
+    WiFi.setTxPower(WIFI_TX_POWER);
+    Serial.println("[setup] access point Sky-Strip-Setup is up, open 192.168.4.1");
+  });
   wm.setConfigPortalTimeout(600);
   bool saved = false;
   wm.setSaveParamsCallback([&]() { saved = true; });
@@ -325,6 +334,8 @@ void runSetupPortal(bool force) {
 
 void setup() {
   Serial.begin(115200);
+  delay(1500);  // give the USB serial port time to appear so the first lines aren't lost
+  Serial.println("\n[boot] Sky Strip " FW_VERSION);
   pinMode(BOOT_PIN, INPUT_PULLUP);
   strip.begin(); strip.setBrightness(255); strip.clear(); strip.show();
   lock = xSemaphoreCreateMutex();
@@ -338,7 +349,10 @@ void setup() {
     reset = millis() - t >= 3000;
   }
   WiFi.mode(WIFI_STA);
+  WiFi.setTxPower(WIFI_TX_POWER);
   runSetupPortal(reset);
+  WiFi.setTxPower(WIFI_TX_POWER);
+  Serial.printf("[wifi] connected, IP %s\n", WiFi.localIP().toString().c_str());
   configTime(0, 0, "pool.ntp.org", "time.google.com");
   showStatus(0, 30, 0);  // green = connected
   delay(800);
