@@ -117,9 +117,73 @@ inline float flashAmp(const float* offsets, const float* amps, int count, float 
 }
 
 // Movie mode: a warm, even glow (about 2700 K) at `levelPct` percent.
-inline RGB movieGlowColour(int levelPct) {
-  float k = (levelPct < 5 ? 5 : levelPct > 100 ? 100 : levelPct) / 100.0f;
-  return RGB{255 * k, 150 * k, 70 * k};
+// ---- Movie mode colour scenes ------------------------------------------------
+// Full-strength colours (0..255, before gamma). Brightness is applied later.
+// Each scene drifts very slowly (tens of seconds per cycle) so it feels alive
+// without ever distracting from the film.
+constexpr int MOVIE_SCENES = 5;  // 0 warm, 1 cinema, 2 sunset, 3 ocean, 4 rainbow
+
+inline RGB lerpRGB(RGB a, RGB b, float t) {
+  return RGB{a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t};
+}
+
+// u in 0..1 -> a -> b -> c
+inline RGB gradient3(RGB a, RGB b, RGB c, float u) {
+  if (u < 0) u = 0;
+  if (u > 1) u = 1;
+  return u < 0.5f ? lerpRGB(a, b, u * 2) : lerpRGB(b, c, (u - 0.5f) * 2);
+}
+
+// 0..1 -> 0..1 -> 0, repeating: lets a gradient slide back and forth smoothly
+inline float triangle(float x) {
+  float f = fmodf(x, 2.0f);
+  if (f < 0) f += 2.0f;
+  return f < 1 ? f : 2 - f;
+}
+
+// hue 0..1 at full saturation and value
+inline RGB hue(float h) {
+  h = fmodf(h, 1.0f);
+  if (h < 0) h += 1.0f;
+  float x = h * 6;
+  int k = (int)x;
+  float f = x - k;
+  switch (k % 6) {
+    case 0: return RGB{255, 255 * f, 0};
+    case 1: return RGB{255 * (1 - f), 255, 0};
+    case 2: return RGB{0, 255, 255 * f};
+    case 3: return RGB{0, 255 * (1 - f), 255};
+    case 4: return RGB{255 * f, 0, 255};
+    default: return RGB{255, 0, 255 * (1 - f)};
+  }
+}
+
+// Colour of LED i (of n) in a scene at time t seconds.
+inline RGB movieScene(int scene, int i, int n, float t) {
+  float u = n > 1 ? i / (float)(n - 1) : 0;
+  float slide = triangle(u + t / 45.0f);  // the gradient drifts along the strip
+  switch (scene) {
+    case 0: {  // warm amber, gently breathing along the strip
+      float k = 0.85f + 0.15f * sinf(t * 0.15f + u * 3.0f);
+      return RGB{255 * k, 115 * k, 25 * k};
+    }
+    case 2:  // sunset: orange -> pink -> purple
+      return gradient3(RGB{255, 85, 0}, RGB{255, 20, 90}, RGB{130, 20, 210}, slide);
+    case 3:  // ocean: teal -> blue -> deep violet-blue
+      return gradient3(RGB{0, 210, 170}, RGB{0, 70, 255}, RGB{50, 0, 210}, slide);
+    case 4:  // rainbow, slowly rotating
+      return hue(u * 0.8f + t / 60.0f);
+    default:  // 1 cinema: blue -> purple -> magenta (the classic ambient look)
+      return gradient3(RGB{10, 40, 255}, RGB{140, 20, 255}, RGB{255, 15, 150}, slide);
+  }
+}
+
+// Keep the whole strip under a current budget. WS2812B draws roughly 20 mA per
+// colour channel at full brightness; returns the factor to scale every byte by.
+inline float powerScale(const uint8_t* rgb, int count, float maxMa) {
+  float ma = 0;
+  for (int i = 0; i < count; i++) ma += rgb[i] * (20.0f / 255.0f);
+  return ma > maxMa ? maxMa / ma : 1.0f;
 }
 
 // Soften the last few LEDs at each end so the glow fades out instead of stopping.

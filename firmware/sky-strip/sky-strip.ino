@@ -8,7 +8,7 @@
 // home Wi-Fi, location and which way you face at the desk.
 // Hold the BOOT button for 3 s while plugging in to redo setup.
 //
-// Modes: Sky (default), Movie (soft still warm glow, no flashes) and Off.
+// Modes: Sky (default), Movie (slow colour scenes, no flashes) and Off.
 // Switch from a phone or computer on the same Wi-Fi at http://sky-strip.local,
 // or press the BOOT button once to cycle Sky -> Movie -> Off.
 //
@@ -34,9 +34,11 @@
 #define LED_PIN 10
 #define NUM_LEDS 60
 #define BOOT_PIN 9
-#define BRIGHTNESS_CAP 64   // of 255: keeps 60 LEDs well under 1 A, fine for a phone charger
+#define BRIGHTNESS_CAP 64   // of 255, for Sky mode: subtle so planes feel like a glow
+#define MOVIE_CAP 255       // Movie mode can go bright; the power limit below keeps it safe
+#define MAX_STRIP_MA 1000   // whole-strip current budget (a USB port gives 1-2 A)
 #define MAX_PLANES 24
-#define FW_VERSION "1.0.1"
+#define FW_VERSION "1.1.1"
 // ESP32-C3 SuperMini boards have a badly matched antenna: at full power their
 // access point often doesn't appear and connections fail. 8.5 dBm is the
 // widely used fix and still covers a room.
@@ -52,12 +54,14 @@ WebServer server(80);
 enum Mode : uint8_t { MODE_SKY = 0, MODE_MOVIE = 1, MODE_OFF = 2 };
 const char* MODE_NAMES[] = {"sky", "movie", "off"};
 volatile uint8_t mode = MODE_SKY;
-volatile uint8_t movieLevel = 40;  // 5..100 percent of the brightness cap
+volatile uint8_t movieLevel = 80;  // 5..100 percent of MOVIE_CAP
+volatile uint8_t movieSceneId = 1; // see movieScene(): 0 warm, 1 cinema, 2 sunset, 3 ocean, 4 rainbow
+const char* SCENE_NAMES[] = {"warm", "cinema", "sunset", "ocean", "rainbow"};
 float modeFade[3] = {1, 0, 0};     // cross-fade weights so switching is smooth
 
 void saveMode() {
   prefs.begin("skystrip", false);
-  prefs.putUChar("mode", mode); prefs.putUChar("movie", movieLevel);
+  prefs.putUChar("mode", mode); prefs.putUChar("movie2", movieLevel); prefs.putUChar("scene", movieSceneId);
   prefs.end();
 }
 
@@ -71,7 +75,8 @@ void loadSettings() {
   cfg.radiusKm = prefs.getFloat("radius", cfg.radiusKm);
   cfg.facingDeg = prefs.getFloat("facing", cfg.facingDeg);
   mode = prefs.getUChar("mode", MODE_SKY) % 3;
-  movieLevel = constrain(prefs.getUChar("movie", 40), 5, 100);
+  movieLevel = constrain(prefs.getUChar("movie2", 80), 5, 100);
+  movieSceneId = prefs.getUChar("scene", 1) % MOVIE_SCENES;
   prefs.end();
 }
 
@@ -251,34 +256,55 @@ body{margin:0;background:#fff;color:#111;font:16px/1.4 "Helvetica Neue",Helvetic
 main{max-width:420px;padding:24px 20px}h1{font-size:15px;margin:0 0 18px;border-bottom:1px solid #111;padding-bottom:10px}
 .seg{display:flex}.seg button{flex:1;font:inherit;padding:16px 10px;border:1px solid #111;background:#fff;color:#111;text-align:left}
 .seg button+button{border-left:0}.seg button.on{background:#111;color:#fff}
+.sc{display:grid;grid-template-columns:1fr 1fr;gap:8px}.sc button{font:inherit;font-size:14px;padding:0;border:1px solid #111;background:#fff;color:#111;text-align:left}
+.sc button i{display:block;height:34px}.sc button span{display:block;padding:8px 10px}.sc button.on{outline:3px solid #111;outline-offset:1px}
 label{display:block;font-size:12px;color:#6E6E73;margin:22px 0 8px}input[type=range]{width:100%;accent-color:#FF4F00}
 p{font-size:13px;color:#6E6E73;margin:18px 0 0}</style></head><body><main><h1>Sky Strip</h1>
 <div class="seg"><button data-m="sky">Sky</button><button data-m="movie">Movie</button><button data-m="off">Off</button></div>
-<label for="lv">Movie glow brightness</label><input id="lv" type="range" min="5" max="100">
-<p>Sky: planes, lightning and the ISS. Movie: a soft still glow, no flashes. The BOOT button on the board also cycles the modes.</p>
+<label>Movie colours</label><div class="sc">
+<button data-s="cinema"><i style="background:linear-gradient(90deg,#0a28ff,#8c14ff,#ff0f96)"></i><span>Cinema</span></button>
+<button data-s="sunset"><i style="background:linear-gradient(90deg,#ff5500,#ff145a,#8214d2)"></i><span>Sunset</span></button>
+<button data-s="ocean"><i style="background:linear-gradient(90deg,#00d2aa,#0046ff,#3200d2)"></i><span>Ocean</span></button>
+<button data-s="warm"><i style="background:#ff7319"></i><span>Warm</span></button>
+<button data-s="rainbow"><i style="background:linear-gradient(90deg,red,#ff0,lime,cyan,blue,#f0f)"></i><span>Rainbow</span></button>
+</div>
+<label for="lv">Movie brightness</label><input id="lv" type="range" min="5" max="100">
+<p id="ip"></p>
+<p>Sky: planes, lightning and the ISS. Movie: slow-moving colours, no flashes. Tapping a colour switches to Movie. The BOOT button on the board also cycles the modes.</p>
 </main><script>
-const b=[...document.querySelectorAll("button")],lv=document.getElementById("lv");
-const show=s=>{b.forEach(x=>x.classList.toggle("on",x.dataset.m===s.mode));lv.value=s.movie};
+const b=[...document.querySelectorAll("[data-m]")],sc=[...document.querySelectorAll("[data-s]")],lv=document.getElementById("lv");
+const show=s=>{b.forEach(x=>x.classList.toggle("on",x.dataset.m===s.mode));sc.forEach(x=>x.classList.toggle("on",x.dataset.s===s.scene));lv.value=s.movie;
+if(s.ip)document.getElementById("ip").innerHTML='Faster link: <a href="http://'+s.ip+'/">http://'+s.ip+'/</a> (bookmark it)'};
 const send=q=>fetch("/set?"+q,{method:"POST"}).then(r=>r.json()).then(show);
 fetch("/status").then(r=>r.json()).then(show);
-b.forEach(x=>x.onclick=()=>send("mode="+x.dataset.m));lv.onchange=()=>send("movie="+lv.value);
+b.forEach(x=>x.onclick=()=>send("mode="+x.dataset.m));
+sc.forEach(x=>x.onclick=()=>send("mode=movie&scene="+x.dataset.s));
+let busy=0,want=0;
+const pushLv=()=>{if(busy){want=1;return}busy=1;want=0;send("movie="+lv.value).finally(()=>{busy=0;if(want)pushLv()})};
+lv.oninput=pushLv;
 </script></body></html>)HTML";
 
 void sendStatus() {
-  char json[64];
-  snprintf(json, sizeof json, "{\"mode\":\"%s\",\"movie\":%u}", MODE_NAMES[mode], movieLevel);
+  char json[128];
+  snprintf(json, sizeof json, "{\"mode\":\"%s\",\"movie\":%u,\"scene\":\"%s\",\"version\":\"%s\",\"ip\":\"%s\"}",
+           MODE_NAMES[mode], movieLevel, SCENE_NAMES[movieSceneId], FW_VERSION, WiFi.localIP().toString().c_str());
   server.send(200, "application/json", json);
 }
 
 void startControlPage() {
   server.on("/", HTTP_GET, []() { server.send_P(200, "text/html", PAGE); });
   server.on("/status", HTTP_GET, sendStatus);
+  server.on("/favicon.ico", HTTP_GET, []() { server.send(204); });  // browsers ask for it; answer instantly
   server.on("/set", HTTP_POST, []() {
     if (server.hasArg("mode")) {
       String m = server.arg("mode");
       for (uint8_t i = 0; i < 3; i++) if (m == MODE_NAMES[i]) mode = i;
     }
     if (server.hasArg("movie")) movieLevel = constrain(server.arg("movie").toInt(), 5, 100);
+    if (server.hasArg("scene")) {
+      String sc = server.arg("scene");
+      for (uint8_t i = 0; i < MOVIE_SCENES; i++) if (sc == SCENE_NAMES[i]) movieSceneId = i;
+    }
     saveMode();
     sendStatus();
   });
@@ -353,6 +379,9 @@ void setup() {
   runSetupPortal(reset);
   WiFi.setTxPower(WIFI_TX_POWER);
   Serial.printf("[wifi] connected, IP %s\n", WiFi.localIP().toString().c_str());
+  // Wi-Fi power saving makes the board answer the control page hundreds of ms
+  // late (or time out). It is always on USB power, so keep the radio awake.
+  WiFi.setSleep(false);
   configTime(0, 0, "pool.ntp.org", "time.google.com");
   showStatus(0, 30, 0);  // green = connected
   delay(800);
@@ -415,16 +444,20 @@ void loop() {
 
   // cross-fade between modes over about half a second
   for (int i = 0; i < 3; i++) modeFade[i] += ((i == mode ? 1.0f : 0.0f) - modeFade[i]) * 0.08f;
-  RGB warm = movieGlowColour(movieLevel);
+  float movieCap = MOVIE_CAP * movieLevel / 100.0f;
+  float tm = millis() / 1000.0f;
+  static uint8_t out[NUM_LEDS * 3];
   for (int i = 0; i < NUM_LEDS; i++) {
+    RGB m = movieScene(movieSceneId, i, NUM_LEDS, tm);
     float edge = movieEdge(i, NUM_LEDS);
-    leds[i].r = leds[i].r * modeFade[MODE_SKY] + warm.r * edge * modeFade[MODE_MOVIE];
-    leds[i].g = leds[i].g * modeFade[MODE_SKY] + warm.g * edge * modeFade[MODE_MOVIE];
-    leds[i].b = leds[i].b * modeFade[MODE_SKY] + warm.b * edge * modeFade[MODE_MOVIE];
+    float ks = modeFade[MODE_SKY], km = modeFade[MODE_MOVIE] * edge;
+    out[i * 3]     = (uint8_t)(toByte(leds[i].r, BRIGHTNESS_CAP) * ks + toByte(m.r, movieCap) * km + 0.5f);
+    out[i * 3 + 1] = (uint8_t)(toByte(leds[i].g, BRIGHTNESS_CAP) * ks + toByte(m.g, movieCap) * km + 0.5f);
+    out[i * 3 + 2] = (uint8_t)(toByte(leds[i].b, BRIGHTNESS_CAP) * ks + toByte(m.b, movieCap) * km + 0.5f);
   }
-
+  float ps = powerScale(out, NUM_LEDS * 3, MAX_STRIP_MA);
   for (int i = 0; i < NUM_LEDS; i++)
-    strip.setPixelColor(i, toByte(leds[i].r, BRIGHTNESS_CAP), toByte(leds[i].g, BRIGHTNESS_CAP), toByte(leds[i].b, BRIGHTNESS_CAP));
+    strip.setPixelColor(i, out[i * 3] * ps, out[i * 3 + 1] * ps, out[i * 3 + 2] * ps);
   strip.show();
   delay(20);
 }
