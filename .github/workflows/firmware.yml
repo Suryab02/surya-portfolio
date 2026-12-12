@@ -62,6 +62,7 @@ jobs:
       - name: Publish merged image as a release asset
         env:
           GH_TOKEN: ${{ github.token }}
+          FIRMWARE_SIGNING_KEY: ${{ secrets.FIRMWARE_SIGNING_KEY }}
         run: |
           cp build/sky-strip.ino.merged.bin sky-strip.merged.bin
           TAG="sky-strip-firmware"
@@ -72,5 +73,16 @@ jobs:
           gh release upload "$TAG" sky-strip.merged.bin --clobber
           cp build/sky-strip.ino.bin firmware.bin   # app-only image for updates over Wi-Fi
           gh release upload "$TAG" firmware.bin --clobber
+          # Sign the update image. The private key lives only in the repo secret;
+          # boards refuse any firmware.bin whose signature doesn't verify.
+          if [ -n "$FIRMWARE_SIGNING_KEY" ]; then
+            umask 077; printf '%s\n' "$FIRMWARE_SIGNING_KEY" > "$RUNNER_TEMP/sign.pem"
+            openssl dgst -sha256 -sign "$RUNNER_TEMP/sign.pem" -out firmware.sig firmware.bin
+            rm -f "$RUNNER_TEMP/sign.pem"
+            printf '{"sig":"%s","size":%s}\n' "$(base64 -w0 firmware.sig)" "$(stat -c%s firmware.bin)" > firmware.sig.json
+            gh release upload "$TAG" firmware.sig.json --clobber
+          else
+            echo "::warning::FIRMWARE_SIGNING_KEY not set, update image is unsigned"
+          fi
           echo "Built from $GITHUB_SHA" > build-info.txt
           gh release upload "$TAG" build-info.txt --clobber
