@@ -193,6 +193,31 @@ inline float movieEdge(int i, int n) {
   return d >= fade ? 1.0f : (d + 1) / (float)(fade + 1);
 }
 
+// ---- Pause (urge) button: a guided breathing light ---------------------------
+// Slow breathing: 4 s in, 6 s out = 6 breaths a minute, a pace widely used to
+// calm the body down. The light grows outward from the centre while you
+// breathe in and shrinks back while you breathe out.
+constexpr float BREATH_IN_S = 4.0f, BREATH_OUT_S = 6.0f;
+
+// 0 (empty lungs) .. 1 (full) at t seconds into the session, eased so the
+// turn-arounds feel natural.
+inline float breathLevel(float t) {
+  const float cycle = BREATH_IN_S + BREATH_OUT_S;
+  float c = fmodf(t < 0 ? 0 : t, cycle);
+  float u = c < BREATH_IN_S ? c / BREATH_IN_S : 1 - (c - BREATH_IN_S) / BREATH_OUT_S;
+  return 0.5f - 0.5f * cosf(u * 3.14159265f);
+}
+
+// Brightness 0..1 of LED i for a breath level: a soft-edged band centred on
+// `centre` whose half-width grows from 2 LEDs (empty) to `maxHalf` (full).
+inline float breathBand(int i, float centre, float maxHalf, float level) {
+  float half = 2 + (maxHalf - 2) * level;
+  float d = fabsf(i - centre);
+  float edge = 3.0f;
+  float k = d <= half ? 1.0f : d >= half + edge ? 0.0f : 1 - (d - half) / edge;
+  return k * (0.25f + 0.75f * level);
+}
+
 // Gamma-correct and cap brightness, then convert to 8-bit.
 inline uint8_t toByte(float v, float cap) {
   if (v < 0) v = 0;

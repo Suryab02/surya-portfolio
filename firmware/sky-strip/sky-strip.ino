@@ -10,6 +10,8 @@
 //
 // Modes: Sky (default), Movie (slow colour scenes, no flashes) and Off.
 // Screen + music sync: open http://sky-strip.local/sync on the computer.
+// Pause button: hold BOOT for 2 s (or open sky-strip.local/pause) for a
+// 10-minute guided breathing light when an urge hits.
 // Switch from a phone or computer on the same Wi-Fi at http://sky-strip.local,
 // or press the BOOT button once to cycle Sky -> Movie -> Off.
 //
@@ -32,6 +34,7 @@
 #include "sky_logic.h"
 #include "sky_state.h"
 #include "sync_page.h"
+#include "pause_page.h"
 #include <WebSocketsServer.h>  // data types live here so Arduino's auto-generated prototypes can see them
 
 #define LED_PIN 10
@@ -41,7 +44,7 @@
 #define MOVIE_CAP 255       // Movie mode can go bright; the power limit below keeps it safe
 #define MAX_STRIP_MA 1000   // whole-strip current budget (a USB port gives 1-2 A)
 #define MAX_PLANES 24
-#define FW_VERSION "1.2.0"
+#define FW_VERSION "1.3.0"
 // ESP32-C3 SuperMini boards have a badly matched antenna: at full power their
 // access point often doesn't appear and connections fail. 8.5 dBm is the
 // widely used fix and still covers a room.
@@ -59,6 +62,56 @@ uint8_t liveFrame[NUM_LEDS * 3];
 volatile unsigned long liveAt = 0;
 #define LIVE_TIMEOUT_MS 1500
 bool liveActive() { return liveAt && millis() - liveAt < LIVE_TIMEOUT_MS; }
+
+// ---------------------------------------------------------------- pause button
+#define PAUSE_S 600              // a pause lasts 10 minutes
+#define PAUSE_HOLD_MS 1500       // hold BOOT this long to start one
+unsigned long pauseStartMs = 0;  // 0 = no pause running
+unsigned long pauseDoneMs = 0;   // when the last pause finished (for the "well done" glow)
+uint32_t pauseStartUnix = 0;
+PauseLog pauseLog;
+
+void loadPauseLog() {
+  prefs.begin("skystrip", true);
+  if (prefs.getBytesLength("pauselog") == sizeof(pauseLog)) prefs.getBytes("pauselog", &pauseLog, sizeof(pauseLog));
+  prefs.end();
+}
+
+void startPause() {
+  if (pauseStartMs) return;
+  pauseStartMs = millis(); if (!pauseStartMs) pauseStartMs = 1;
+  double t = nowUnix();
+  pauseStartUnix = t > 1.6e9 ? (uint32_t)t : 0;  // only log once the clock is set
+  pauseDoneMs = 0;
+}
+
+void endPause() {
+  if (!pauseStartMs) return;
+  uint32_t secs = min<uint32_t>((millis() - pauseStartMs) / 1000, PAUSE_S);
+  pauseStartMs = 0;
+  pauseDoneMs = millis(); if (!pauseDoneMs) pauseDoneMs = 1;
+  if (!pauseStartUnix || secs < 5) return;  // ignore accidental presses
+  if (pauseLog.count == PAUSE_LOG_MAX) {
+    memmove(pauseLog.start, pauseLog.start + 1, sizeof(uint32_t) * (PAUSE_LOG_MAX - 1));
+    memmove(pauseLog.secs, pauseLog.secs + 1, sizeof(uint16_t) * (PAUSE_LOG_MAX - 1));
+    pauseLog.count--;
+  }
+  pauseLog.start[pauseLog.count] = pauseStartUnix; pauseLog.secs[pauseLog.count] = secs; pauseLog.count++;
+  prefs.begin("skystrip", false); prefs.putBytes("pauselog", &pauseLog, sizeof(pauseLog)); prefs.end();
+}
+
+void sendPauseStatus() {
+  String j; j.reserve(64 + pauseLog.count * 20);
+  j += "{\"active\":"; j += pauseStartMs ? "true" : "false";
+  j += ",\"elapsed\":"; j += pauseStartMs ? (millis() - pauseStartMs) / 1000.0f : 0;
+  j += ",\"full\":"; j += PAUSE_S; j += ",\"log\":[";
+  for (int i = 0; i < pauseLog.count; i++) {
+    if (i) j += ',';
+    j += '['; j += pauseLog.start[i]; j += ','; j += pauseLog.secs[i]; j += ']';
+  }
+  j += "]}";
+  server.send(200, "application/json", j);
+}
 
 void onLive(uint8_t, WStype_t type, uint8_t* data, size_t len) {
   if (type == WStype_BIN && len == sizeof(liveFrame)) { memcpy(liveFrame, data, len); liveAt = millis(); }
@@ -283,6 +336,7 @@ p{font-size:13px;color:#6E6E73;margin:18px 0 0}</style></head><body><main><h1>Sk
 <button data-s="rainbow"><i style="background:linear-gradient(90deg,red,#ff0,lime,cyan,blue,#f0f)"></i><span>Rainbow</span></button>
 </div>
 <label for="lv">Movie brightness</label><input id="lv" type="range" min="5" max="100">
+<p><a href="/pause" style="color:#111">Pause button (breathing light) →</a></p>
 <p><a href="/sync" style="color:#111">Sync with your screen + music →</a></p>
 <p id="ip"></p>
 <p>Sky: planes, lightning and the ISS. Movie: slow-moving colours, no flashes. Tapping a colour switches to Movie. The BOOT button on the board also cycles the modes.</p>
@@ -309,6 +363,10 @@ void sendStatus() {
 void startControlPage() {
   server.on("/", HTTP_GET, []() { server.send_P(200, "text/html", PAGE); });
   server.on("/status", HTTP_GET, sendStatus);
+  server.on("/pause", HTTP_GET, []() { server.send_P(200, "text/html", PAUSE_PAGE); });
+  server.on("/pause/status", HTTP_GET, sendPauseStatus);
+  server.on("/pause/start", HTTP_POST, []() { startPause(); sendPauseStatus(); });
+  server.on("/pause/stop", HTTP_POST, []() { endPause(); sendPauseStatus(); });
   server.on("/sync", HTTP_GET, []() { server.send_P(200, "text/html", SYNC_PAGE); });
   server.on("/favicon.ico", HTTP_GET, []() { server.send(204); });  // browsers ask for it; answer instantly
   server.on("/set", HTTP_POST, []() {
@@ -330,12 +388,17 @@ void startControlPage() {
   if (MDNS.begin("sky-strip")) MDNS.addService("http", "tcp", 80);
 }
 
-// BOOT button: a short press cycles Sky -> Movie -> Off.
+// BOOT button: a short press cycles Sky -> Movie -> Off (or ends a running
+// pause early); holding it for 1.5 s starts a pause.
 void checkButton() {
-  static bool wasDown = false; static unsigned long downAt = 0;
+  static bool wasDown = false, held = false; static unsigned long downAt = 0;
   bool down = digitalRead(BOOT_PIN) == LOW;
-  if (down && !wasDown) downAt = millis();
-  if (!down && wasDown && millis() - downAt > 40 && millis() - downAt < 1500) { mode = (mode + 1) % 3; saveMode(); }
+  if (down && !wasDown) { downAt = millis(); held = false; }
+  if (down && !held && millis() - downAt >= PAUSE_HOLD_MS) { held = true; startPause(); }
+  if (!down && wasDown && !held && millis() - downAt > 40) {
+    if (pauseStartMs) endPause();
+    else { mode = (mode + 1) % 3; saveMode(); }
+  }
   wasDown = down;
 }
 
@@ -384,6 +447,7 @@ void setup() {
   strip.begin(); strip.setBrightness(255); strip.clear(); strip.show();
   lock = xSemaphoreCreateMutex();
   loadSettings();
+  loadPauseLog();
 
   // Hold BOOT for 3 s at power-on to redo setup.
   bool reset = false;
@@ -481,6 +545,26 @@ void loop() {
     float cap = MOVIE_CAP * movieLevel / 100.0f;
     for (int i = 0; i < NUM_LEDS * 3; i++)
       out[i] = (uint8_t)(out[i] * (1 - liveMix) + toByte(liveFrame[i], cap) * liveMix + 0.5f);
+  }
+  // pause: a breathing light takes over the whole strip, then a short warm
+  // "well done" glow when it finishes
+  if (pauseStartMs && millis() - pauseStartMs >= PAUSE_S * 1000UL) endPause();
+  static float pauseMix = 0;
+  pauseMix += ((pauseStartMs ? 1.0f : 0.0f) - pauseMix) * 0.05f;
+  float doneT = pauseDoneMs ? (millis() - pauseDoneMs) / 1000.0f : 99;
+  if (pauseMix > 0.003f || doneT < 6) {
+    float bt = pauseStartMs ? (millis() - pauseStartMs) / 1000.0f : 0;
+    float level = breathLevel(bt);
+    float centre = NUM_LEDS * 0.4f;  // middle of the part across the top of the monitor
+    float glow = doneT < 6 ? sinf(doneT / 6 * 3.14159f) : 0;
+    for (int i = 0; i < NUM_LEDS; i++) {
+      float k = breathBand(i, centre, centre, level) * pauseMix;
+      RGB c{40 * k + 255 * glow * 0.8f, 160 * k + 170 * glow * 0.8f, 255 * k + 60 * glow * 0.8f};
+      float keep = 1 - max(pauseMix, glow);
+      out[i * 3]     = (uint8_t)min(255.0f, out[i * 3] * keep + toByte(c.r, 200) + 0.5f);
+      out[i * 3 + 1] = (uint8_t)min(255.0f, out[i * 3 + 1] * keep + toByte(c.g, 200) + 0.5f);
+      out[i * 3 + 2] = (uint8_t)min(255.0f, out[i * 3 + 2] * keep + toByte(c.b, 200) + 0.5f);
+    }
   }
   float ps = powerScale(out, NUM_LEDS * 3, MAX_STRIP_MA);
   for (int i = 0; i < NUM_LEDS; i++)
