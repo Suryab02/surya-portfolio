@@ -72,6 +72,13 @@ int main() {
   CHECK(w.r > w.g && w.g > w.b, "warm scene is warm (red > green > blue)");
   RGB c0 = movieScene(1, 0, N, 0), c1 = movieScene(1, 59, N, 0);
   CHECK(c0.b > c0.r && c1.r > c1.g, "cinema runs blue at one end to magenta at the other");
+  bool allRed = true;
+  for (int i = 0; i < N; i++)
+    for (float t = 0; t < 200; t += 9.1f) {
+      RGB r = movieScene(5, i, N, t);
+      if (r.r < 150 || r.g > r.r * 0.15f || r.b > r.r * 0.2f) allRed = false;
+    }
+  CHECK(allRed, "red scene stays a rich red everywhere (no orange or pink)");
   bool inRange = true;
   for (int sc = 0; sc < MOVIE_SCENES; sc++)
     for (int i = 0; i < N; i++)

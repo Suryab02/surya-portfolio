@@ -48,7 +48,7 @@
 #define MOVIE_CAP 255       // Movie mode can go bright; the power limit below keeps it safe
 #define MAX_STRIP_MA 1000   // whole-strip current budget (a USB port gives 1-2 A)
 #define MAX_PLANES 24
-#define FW_VERSION "1.6.0"
+#define FW_VERSION "1.6.1"
 // Updates over Wi-Fi: the board compares its version with the one the site
 // publishes and installs the new app image itself (Wi-Fi and settings kept).
 #define UPDATE_MANIFEST "https://surya-portfolio-mu.vercel.app/sky-strip/manifest.json"
@@ -151,8 +151,8 @@ enum Mode : uint8_t { MODE_SKY = 0, MODE_MOVIE = 1, MODE_OFF = 2 };
 const char* MODE_NAMES[] = {"sky", "movie", "off"};
 volatile uint8_t mode = MODE_SKY;
 volatile uint8_t movieLevel = 80;  // 5..100 percent of MOVIE_CAP
-volatile uint8_t movieSceneId = 1; // see movieScene(): 0 warm, 1 cinema, 2 sunset, 3 ocean, 4 rainbow
-const char* SCENE_NAMES[] = {"warm", "cinema", "sunset", "ocean", "rainbow"};
+volatile uint8_t movieSceneId = 1; // see movieScene(): 0 warm, 1 cinema, 2 sunset, 3 ocean, 4 rainbow, 5 red
+const char* SCENE_NAMES[] = {"warm", "cinema", "sunset", "ocean", "rainbow", "red"};
 float modeFade[3] = {1, 0, 0};     // cross-fade weights so switching is smooth
 
 void saveMode() {
@@ -444,6 +444,7 @@ p{font-size:13px;color:#6E6E73;margin:18px 0 0}</style></head><body><main><h1>Sk
 <button data-s="sunset"><i style="background:linear-gradient(90deg,#ff5500,#ff145a,#8214d2)"></i><span>Sunset</span></button>
 <button data-s="ocean"><i style="background:linear-gradient(90deg,#00d2aa,#0046ff,#3200d2)"></i><span>Ocean</span></button>
 <button data-s="warm"><i style="background:#ff7319"></i><span>Warm</span></button>
+<button data-s="red"><i style="background:linear-gradient(90deg,#ff0028,#ff0000,#ff1c00)"></i><span>Red</span></button>
 <button data-s="rainbow"><i style="background:linear-gradient(90deg,red,#ff0,lime,cyan,blue,#f0f)"></i><span>Rainbow</span></button>
 </div>
 <label for="lv">Movie brightness</label><input id="lv" type="range" min="5" max="100">

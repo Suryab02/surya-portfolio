@@ -121,7 +121,7 @@ inline float flashAmp(const float* offsets, const float* amps, int count, float 
 // Full-strength colours (0..255, before gamma). Brightness is applied later.
 // Each scene drifts very slowly (tens of seconds per cycle) so it feels alive
 // without ever distracting from the film.
-constexpr int MOVIE_SCENES = 5;  // 0 warm, 1 cinema, 2 sunset, 3 ocean, 4 rainbow
+constexpr int MOVIE_SCENES = 6;  // 0 warm, 1 cinema, 2 sunset, 3 ocean, 4 rainbow, 5 red
 
 inline RGB lerpRGB(RGB a, RGB b, float t) {
   return RGB{a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t};
@@ -171,6 +171,11 @@ inline RGB movieScene(int scene, int i, int n, float t) {
       return gradient3(RGB{255, 85, 0}, RGB{255, 20, 90}, RGB{130, 20, 210}, slide);
     case 3:  // ocean: teal -> blue -> deep violet-blue
       return gradient3(RGB{0, 210, 170}, RGB{0, 70, 255}, RGB{50, 0, 210}, slide);
+    case 5: {  // red: crimson -> pure red -> ember, slowly glowing like coals
+      float k = 0.8f + 0.2f * sinf(t * 0.2f + u * 4.0f);
+      RGB c = gradient3(RGB{255, 0, 40}, RGB{255, 0, 0}, RGB{255, 28, 0}, slide);
+      return RGB{c.r * k, c.g * k, c.b * k};
+    }
     case 4:  // rainbow, slowly rotating
       return hue(u * 0.8f + t / 60.0f);
     default:  // 1 cinema: blue -> purple -> magenta (the classic ambient look)
