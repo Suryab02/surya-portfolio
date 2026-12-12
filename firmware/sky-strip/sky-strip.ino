@@ -45,7 +45,7 @@
 #define MOVIE_CAP 255       // Movie mode can go bright; the power limit below keeps it safe
 #define MAX_STRIP_MA 1000   // whole-strip current budget (a USB port gives 1-2 A)
 #define MAX_PLANES 24
-#define FW_VERSION "1.5.0"
+#define FW_VERSION "1.5.1"
 // Updates over Wi-Fi: the board compares its version with the one the site
 // publishes and installs the new app image itself (Wi-Fi and settings kept).
 #define UPDATE_MANIFEST "https://surya-portfolio-mu.vercel.app/sky-strip/manifest.json"

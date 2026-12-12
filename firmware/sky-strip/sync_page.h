@@ -43,7 +43,7 @@ p.small{font-size:13px;color:var(--mute);margin:20px 0 0}
 <div id="sw"></div>
 <p id="st"></p>
 <label for="lv">Brightness</label><input id="lv" type="range" min="10" max="100" value="100">
-<p class="small">Press Start, pick the <b>tab</b> playing your film or music and switch on <b>Also share tab audio</b>. For the Spotify or Netflix app, pick <b>Entire screen</b> and switch on <b>Also share system audio</b>. Netflix, Prime and Hotstar block the picture, so there the strip glows warm and follows the sound.</p>
+<p class="small">Press Start, pick the <b>tab</b> playing your film or music (for Spotify, the <b>open.spotify.com</b> tab) and switch on <b>Also share tab audio</b>. For the Spotify or Netflix app, pick <b>Entire screen</b> and switch on <b>Also share system audio</b>. Netflix, Prime and Hotstar block the picture, so there the strip glows warm and follows the sound.</p>
 </main><script>
 const N=60,W=48,H=27,$=id=>document.getElementById(id);
 const opt={mode:"film",lv:1};
@@ -101,7 +101,7 @@ function toHsv(r,g,b){const mx=Math.max(r,g,b),mn=Math.min(r,g,b),d=mx-mn;let h=
  if(d>0){h=mx===r?((g-b)/d)%6:mx===g?(b-r)/d+2:(r-g)/d+4;h/=6;if(h<0)h+=1}return[h,mx?d/mx:0,mx/255]}
 
 // ---- one frame for the strip
-const cur=[0,0,0],frame=new Uint8Array(N*3);let hue=.08,lastFilm=[255,140,50],running=false,picture=false;
+const cur=[0,0,0],frame=new Uint8Array(N*3),led=new Float32Array(N*3),CENTRE=N*.4;let hue=.08,lastFilm=[255,140,50],running=false,picture=false;
 function tick(){
  if(!running)return;
  listen();
@@ -113,15 +113,23 @@ function tick(){
   else target=lastFilm.map(x=>x*.6);                   // dark or blocked picture: keep a warm/last colour
   k=sound?.55+.45*swell+.35*pulse:1;                    // brighter when loud, a small flare on big hits
  }else{
-  if(pulse>.99)hue=(hue+.04)%1;                         // colour drifts a little on each beat
-  target=hsv(hue,.9,1);
-  k=sound?.12+.88*Math.max(pulse,.25*swell):.6;
+  // music: one colour that drifts a little on each beat; the light spreads out
+  // from the middle with the loudness and flares on every beat
+  if(pulse>.99)hue=(hue+.04)%1;
+  const c=hsv(hue,.9,1),lvl=sound?Math.max(pulse,.6*swell):.5,half=4+lvl*N*.6,flare=sound?.35+.65*Math.max(pulse,.3*swell):.6;
+  for(let i=0;i<N;i++){const d=Math.abs(i-CENTRE),edge=d<half?1:Math.max(0,1-(d-half)/5),b=(.06+.94*edge)*flare*opt.lv;
+   for(let j=0;j<3;j++){const t=c[j]*b;led[i*3+j]+=(t-led[i*3+j])*(t>led[i*3+j]?.7:.25);frame[i*3+j]=Math.round(led[i*3+j])}}  // fast up, softer down
+  $("sw").style.background=`linear-gradient(90deg,#000,rgb(${c.map(x=>Math.round(x*flare)).join(",")}) 50%,#000)`;
+  return send();
  }
  k=Math.min(1.15,k)*opt.lv;
  const ease=opt.mode==="film"?.12:.5;                  // film changes smoothly, music snaps to the beat
  for(let j=0;j<3;j++)cur[j]+=(Math.min(255,target[j]*k)-cur[j])*ease;
- for(let i=0;i<N;i++)for(let j=0;j<3;j++)frame[i*3+j]=Math.round(cur[j]);
+ for(let i=0;i<N;i++)for(let j=0;j<3;j++)frame[i*3+j]=led[i*3+j]=Math.round(cur[j]);
  $("sw").style.background=`rgb(${cur.map(Math.round).join(",")})`;
+ send();
+}
+function send(){
  if(wsOk&&ws.bufferedAmount===0)ws.send(frame);
  $("st").textContent=!wsOk?"Connecting to the strip…":!an?"Synced, but no sound shared: next time switch on “Share audio”.":
   opt.mode==="film"&&!picture?"Synced ✓ · picture dark or blocked, following the sound":"Synced ✓";
@@ -143,13 +151,15 @@ async function start(){
  catch(e){$("st").textContent="Sharing was cancelled.";return}
  running=true;$("go").textContent="Stop";$("go").classList.add("stop");
  const vt=stream.getVideoTracks()[0];
+ vt.onended=stop;
+ if(opt.mode==="music")vt.enabled=false;   // music only needs the sound
  const useVideo=()=>{if(reader){reader.cancel().catch(()=>{});reader=null}
   video=document.createElement("video");video.muted=true;video.srcObject=new MediaStream([vt]);video.play().catch(()=>{})};
  if(window.MediaStreamTrackProcessor){readFrames(vt.clone()).catch(useVideo);setTimeout(()=>{if(running&&!gotFrame)useVideo()},1500)}
  else useVideo();
  if(stream.getAudioTracks().length){ac=new AudioContext();const src=ac.createMediaStreamSource(new MediaStream(stream.getAudioTracks()));
   an=ac.createAnalyser();an.fftSize=2048;an.smoothingTimeConstant=.2;src.connect(an);freq=new Uint8Array(an.frequencyBinCount)}
- vt.onended=stop;connect()}
+ connect()}
 function stop(){running=false;seen=false;gotFrame=false;act.fill(0);box.splice(0,4,0,0,W,H);
  if(reader){reader.cancel().catch(()=>{});reader=null}
  if(stream)stream.getTracks().forEach(t=>t.stop());if(ac)ac.close();an=null;ac=null;video=null;stream=null;prevSpec=null;fluxHist=[];loudMin=1;loudMax=0;
