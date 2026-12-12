@@ -68,9 +68,24 @@ int main() {
   CHECK(flashAmp(off, amp, 1, 0) > 0.99f && flashAmp(off, amp, 1, 0.5f) < 0.01f, "flash peaks then fades");
 
   // Movie mode
-  RGB w = movieGlowColour(100), w5 = movieGlowColour(0);
-  CHECK(w.r > w.g && w.g > w.b, "movie glow is warm (red > green > blue)");
-  CHECK(near(w5.r, 255 * 0.05f, 0.01f), "movie brightness never below 5%");
+  RGB w = movieScene(0, 30, N, 0);
+  CHECK(w.r > w.g && w.g > w.b, "warm scene is warm (red > green > blue)");
+  RGB c0 = movieScene(1, 0, N, 0), c1 = movieScene(1, 59, N, 0);
+  CHECK(c0.b > c0.r && c1.r > c1.g, "cinema runs blue at one end to magenta at the other");
+  bool inRange = true;
+  for (int sc = 0; sc < MOVIE_SCENES; sc++)
+    for (int i = 0; i < N; i++)
+      for (float t = 0; t < 400; t += 7.3f) {
+        RGB c = movieScene(sc, i, N, t);
+        if (c.r < -0.01f || c.g < -0.01f || c.b < -0.01f || c.r > 255.01f || c.g > 255.01f || c.b > 255.01f) inRange = false;
+      }
+  CHECK(inRange, "every scene stays within 0..255 at all times");
+  RGB a0 = movieScene(1, 10, N, 0), a1 = movieScene(1, 10, N, 0.02f);
+  CHECK(fabsf(a0.r - a1.r) + fabsf(a0.g - a1.g) + fabsf(a0.b - a1.b) < 3, "scenes drift slowly, no flicker between frames");
+  uint8_t allOn[180]; for (int i = 0; i < 180; i++) allOn[i] = 255;
+  float ps = powerScale(allOn, 180, 1000);
+  CHECK(ps < 1 && near(ps * 180 * 20, 1000, 1), "power limit scales an all-white strip down to the budget");
+  uint8_t noLight[180] = {0}; CHECK(powerScale(noLight, 180, 1000) == 1.0f, "power limit leaves a dark strip alone");
   CHECK(movieEdge(0, N) < movieEdge(3, N) && movieEdge(30, N) == 1.0f && near(movieEdge(59, N), movieEdge(0, N), 1e-6f),
         "movie glow fades at both ends, full in the middle");
 
