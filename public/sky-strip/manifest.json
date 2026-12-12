@@ -1,6 +1,6 @@
 {
   "name": "Sky Strip",
-  "version": "1.6.1",
+  "version": "1.7.0",
   "new_install_prompt_erase": true,
   "builds": [
     {
@@ -13,6 +13,6 @@
       ]
     }
   ],
-  "sig": "MEQCIE17lT7iPE8dDSBc6e2O4EJIi2zNgZPQWMSQrutypZaEAiAn+vZ2+wYJk9jogcEYbRx0exS2Lyd/NGE+FXx08bSg1Q==",
-  "size": 1356304
+  "sig": "MEUCIH24nPU63O4tt6+2FpNHoNms+hH76M4AXPqDCYj0IiLzAiEAn2OSEd7lk2UZflbbAy6uFjxFD8O7awFo2k6crJclbI4=",
+  "size": 1379312
 }
