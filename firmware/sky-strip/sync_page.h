@@ -67,7 +67,7 @@ function connect(){ws=new WebSocket("ws://"+location.hostname+":81/");ws.binaryT
 // ---- capture
 let stream=null,running=false,video=null,ac=null,an=null,freq=null,reader=null,lastFrameAt=0;
 const W=64,H=36,cv=document.createElement("canvas");cv.width=W;cv.height=H;const cx=cv.getContext("2d",{willReadFrequently:true});
-const frame=new Uint8Array(N*3),fresh=new Float32Array(N*3);
+const frame=new Uint8Array(N*3),fresh=new Float32Array(N*3),act=new Float32Array(W*H),prevL=new Float32Array(W*H),box=[0,0,W,H];let seen=false;
 let pulse=0,hueT=0,lastHue=0,prevSpec=null,fluxHist=[],lastBeat=0,lvl=0,lvlMin=1,lvlMax=0,startedAt=0;
 
 const lumOf=(d,p)=>d[p]*.3+d[p+1]*.59+d[p+2]*.11;
@@ -84,10 +84,25 @@ function boxColour(d,x0,y0,x1,y1){let r=0,g=0,b=0,n=0;
 // Work out the colour every LED should show from the current picture.
 function screenColours(d){
  // skip black bars above/below (and beside) the film
- let y0=0,y1=H,x0=0,x1=W;const rowL=y=>{let s=0;for(let x=0;x<W;x++)s+=lumOf(d,(y*W+x)*4);return s/W};
+ // and any page around a video that isn't full screen: the film is the part of
+ // the picture that keeps changing, so track per-pixel motion and use its box
+ let y0=0,y1=H,x0=0,x1=W;
+ const first=!seen;seen=true;
+ for(let k=0;k<W*H;k++){const l=lumOf(d,k*4);if(!first)act[k]=act[k]*.94+Math.abs(l-prevL[k])*.06;prevL[k]=l}
+ const rows=new Array(H).fill(0),cols=new Array(W).fill(0);
+ for(let y=0;y<H;y++)for(let x=0;x<W;x++)if(act[y*W+x]>1.2){rows[y]++;cols[x]++}
+ const mr=Math.max(...rows),mc=Math.max(...cols);
+ if(mr>=3&&mc>=3){const ry=rows.map(v=>v>=mr*.25),cx2=cols.map(v=>v>=mc*.25);
+  const b0=ry.indexOf(true),b1=H-ry.slice().reverse().indexOf(true),c0=cx2.indexOf(true),c1=W-cx2.slice().reverse().indexOf(true);
+  // move the remembered box toward the moving area (quick to grow, slow to shrink)
+  const mv=(o,n,grow)=>o+(n-o)*(grow?.5:.05);
+  box[0]=mv(box[0],c0,c0<box[0]);box[1]=mv(box[1],b0,b0<box[1]);box[2]=mv(box[2],c1,c1>box[2]);box[3]=mv(box[3],b1,b1>box[3])}
+ x0=Math.max(0,Math.floor(box[0]));y0=Math.max(0,Math.floor(box[1]));x1=Math.min(W,Math.ceil(box[2]));y1=Math.min(H,Math.ceil(box[3]));
+ // then skip black bars inside that box
+ const rowL=y=>{let s=0;for(let x=x0;x<x1;x++)s+=lumOf(d,(y*W+x)*4);return s/(x1-x0)};
  const colL=x=>{let s=0;for(let y=y0;y<y1;y++)s+=lumOf(d,(y*W+x)*4);return s/(y1-y0)};
- while(y0<H-2&&rowL(y0)<20)y0++;while(y1>y0+2&&rowL(y1-1)<20)y1--;
- while(x0<W-2&&colL(x0)<20)x0++;while(x1>x0+2&&colL(x1-1)<20)x1--;
+ while(y0<y1-3&&rowL(y0)<14)y0++;while(y1>y0+3&&rowL(y1-1)<14)y1--;
+ while(x0<x1-3&&colL(x0)<14)x0++;while(x1>x0+3&&colL(x1-1)<14)x1--;
  if(y1-y0<3||x1-x0<3)return null;   // the whole picture is black
  const all=boxColour(d,x0,y0,x1,y1),top=Math.round(opt.top),cw=x1-x0,ch=y1-y0;
  const depth=Math.max(4,Math.round(ch*.45)),half=Math.max(2,Math.round(cw/top));
@@ -120,7 +135,7 @@ function tick(){
  if(useScreen&&(reader?lastFrameAt:video&&video.videoWidth>0))ok=screenColours(cx.getImageData(0,0,W,H).data);
  hueT+=.002;
  const swell=lvlMax-lvlMin>.04?(lvl-lvlMin)/(lvlMax-lvlMin):0;
- const beatK=useMusic?Math.max(pulse,.3*swell):0,depth=.9*opt.bass;   // how far the light dips between beats
+ const beatK=useMusic?Math.max(pulse,.3*swell):0,depth=.9*opt.bass*Math.min(1,lvlMax*8);  // no dimming in silence   // how far the light dips between beats
  for(let i=0;i<N;i++){let h,s,v;
   if(ok){[h,s,v]=rgb2hsv(fresh[i*3],fresh[i*3+1],fresh[i*3+2]);
    if(v>.04&&s>.08)lastHue=h;
@@ -163,7 +178,7 @@ async function start(){
  if(stream.getAudioTracks().length){ac=new AudioContext();const src=ac.createMediaStreamSource(new MediaStream(stream.getAudioTracks()));
   an=ac.createAnalyser();an.fftSize=2048;an.smoothingTimeConstant=.2;src.connect(an);freq=new Uint8Array(an.frequencyBinCount)}
  vt.onended=stop;connect()}
-function stop(){running=false;if(reader){reader.cancel().catch(()=>{});reader=null}lastFrameAt=0;
+function stop(){running=false;seen=false;act.fill(0);box.splice(0,4,0,0,W,H);if(reader){reader.cancel().catch(()=>{});reader=null}lastFrameAt=0;
  if(stream)stream.getTracks().forEach(t=>t.stop());if(ac)ac.close();an=null;ac=null;video=null;stream=null;
  if(ws){ws.onclose=null;ws.close()}wsOk=false;$("go").textContent="Start sync";$("go").classList.remove("stop");$("st").textContent="Stopped. The strip goes back to its normal mode.";
  cells.forEach(c=>c.style.background="")}
