@@ -46,7 +46,7 @@ jobs:
       - name: Compile
         run: |
           arduino-cli compile \
-            --fqbn esp32:esp32:esp32c3:CDCOnBoot=cdc,PartitionScheme=huge_app \
+            --fqbn esp32:esp32:esp32c3:CDCOnBoot=cdc,PartitionScheme=min_spiffs \
             --additional-urls "$ESP32_INDEX" \
             --warnings default \
             --output-dir build \
@@ -70,5 +70,7 @@ jobs:
               --title "Sky Strip firmware (latest build)" \
               --notes "Built automatically from firmware/sky-strip. Flash it from /sky-strip on the site."
           gh release upload "$TAG" sky-strip.merged.bin --clobber
+          cp build/sky-strip.ino.bin firmware.bin   # app-only image for updates over Wi-Fi
+          gh release upload "$TAG" firmware.bin --clobber
           echo "Built from $GITHUB_SHA" > build-info.txt
           gh release upload "$TAG" build-info.txt --clobber

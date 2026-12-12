@@ -31,6 +31,7 @@
 #include <time.h>
 #include <WebServer.h>
 #include <ESPmDNS.h>
+#include <HTTPUpdate.h>
 #include "sky_logic.h"
 #include "sky_state.h"
 #include "sync_page.h"
@@ -44,7 +45,12 @@
 #define MOVIE_CAP 255       // Movie mode can go bright; the power limit below keeps it safe
 #define MAX_STRIP_MA 1000   // whole-strip current budget (a USB port gives 1-2 A)
 #define MAX_PLANES 24
-#define FW_VERSION "1.3.1"
+#define FW_VERSION "1.4.0"
+// Updates over Wi-Fi: the board compares its version with the one the site
+// publishes and installs the new app image itself (Wi-Fi and settings kept).
+#define UPDATE_MANIFEST "https://surya-portfolio-mu.vercel.app/sky-strip/manifest.json"
+#define UPDATE_BIN "https://surya-portfolio-mu.vercel.app/sky-strip/firmware.bin"
+#define UPDATE_EVERY_MS (6UL * 3600UL * 1000UL)
 // ESP32-C3 SuperMini boards have a badly matched antenna: at full power their
 // access point often doesn't appear and connections fail. 8.5 dBm is the
 // widely used fix and still covers a room.
@@ -67,6 +73,7 @@ bool liveActive() { return liveAt && millis() - liveAt < LIVE_TIMEOUT_MS; }
 #define PAUSE_S 600              // a pause lasts 10 minutes
 #define PAUSE_HOLD_MS 1500       // hold BOOT this long to start one
 unsigned long pauseStartMs = 0;  // 0 = no pause running
+bool pauseRunning() { return pauseStartMs != 0; }
 unsigned long pauseDoneMs = 0;   // when the last pause finished (for the "well done" glow)
 uint32_t pauseStartUnix = 0;
 PauseLog pauseLog;
@@ -161,6 +168,12 @@ Plane planes[MAX_PLANES];
 Storm storm;
 IssPoint issTrack[10]; int issCount = 0;
 volatile bool online = false;
+
+// over-the-air updates
+enum UpdState : uint8_t { UPD_IDLE, UPD_CHECKING, UPD_INSTALLING, UPD_FAILED };
+volatile uint8_t updState = UPD_IDLE;
+volatile bool updateRequested = false;
+char latestVersion[16] = "";
 
 double nowUnix() { struct timeval tv; gettimeofday(&tv, nullptr); return tv.tv_sec + tv.tv_usec / 1e6; }
 
@@ -277,8 +290,38 @@ bool fetchIss() {
 }
 
 // Network task: keeps data fresh without stalling the animation.
+// Ask the site which version is current.
+bool checkForUpdate() {
+  updState = UPD_CHECKING;
+  JsonDocument doc;
+  bool ok = getJson(UPDATE_MANIFEST, doc, nullptr);
+  if (ok) strlcpy(latestVersion, doc["version"] | "", sizeof latestVersion);
+  updState = UPD_IDLE;
+  return ok;
+}
+bool updateAvailable() { return latestVersion[0] && strcmp(latestVersion, FW_VERSION) != 0; }
+
+// Download and install the new app image; the board restarts on success.
+void installUpdate() {
+  updState = UPD_INSTALLING;
+  Serial.printf("[update] %s -> %s\n", FW_VERSION, latestVersion);
+  WiFiClientSecure client;
+  client.setInsecure();
+  client.setTimeout(30);
+  httpUpdate.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  httpUpdate.rebootOnUpdate(true);
+  t_httpUpdate_return r = httpUpdate.update(client, UPDATE_BIN);
+  if (r != HTTP_UPDATE_OK) {
+    Serial.printf("[update] failed: %s\n", httpUpdate.getLastErrorString().c_str());
+    updState = UPD_FAILED;
+  }
+}
+
+bool pauseRunning();
+bool liveActive();
+
 void networkTask(void*) {
-  unsigned long nextPlanes = 0, nextStorm = 0, nextIss = 0;
+  unsigned long nextPlanes = 0, nextStorm = 0, nextIss = 0, nextUpdate = 60000UL;
   for (;;) {
     online = WiFi.status() == WL_CONNECTED && time(nullptr) > 1700000000;
     unsigned long ms = millis();
@@ -286,6 +329,13 @@ void networkTask(void*) {
       if (ms >= nextPlanes) nextPlanes = ms + (fetchPlanes() ? 180000UL : 60000UL);
       if (ms >= nextStorm) nextStorm = ms + (fetchStorm() ? 600000UL : 120000UL);
       if (ms >= nextIss) nextIss = ms + (fetchIss() ? (issNear ? 50000UL : 240000UL) : 120000UL);
+      // updates: on request, or by themselves every 6 h when nothing is running
+      if (updateRequested || ms >= nextUpdate) {
+        bool asked = updateRequested;
+        updateRequested = false;
+        nextUpdate = ms + (checkForUpdate() ? UPDATE_EVERY_MS : 600000UL);
+        if (updateAvailable() && (asked || (!pauseRunning() && !liveActive()))) installUpdate();
+      }
     }
     vTaskDelay(pdMS_TO_TICKS(1000));
   }
@@ -339,13 +389,23 @@ p{font-size:13px;color:#6E6E73;margin:18px 0 0}</style></head><body><main><h1>Sk
 <p><a href="/pause" style="color:#111">Pause button (breathing light) →</a></p>
 <p><a href="/sync" style="color:#111">Sync with your screen + music →</a></p>
 <p id="ip"></p>
+<p id="ver"></p>
 <p>Sky: planes, lightning and the ISS. Movie: slow-moving colours, no flashes. Tapping a colour switches to Movie. The BOOT button on the board also cycles the modes.</p>
 </main><script>
 const b=[...document.querySelectorAll("[data-m]")],sc=[...document.querySelectorAll("[data-s]")],lv=document.getElementById("lv");
 const show=s=>{b.forEach(x=>x.classList.toggle("on",x.dataset.m===s.mode));sc.forEach(x=>x.classList.toggle("on",x.dataset.s===s.scene));lv.value=s.movie;
+const v=document.getElementById("ver");
+v.innerHTML=s.update==="installing"?"<b>Updating… keep it plugged in (1 min)</b>":s.update==="checking"?"Version "+s.version+" · checking for updates…":
+ s.latest&&s.latest!==s.version?'Version '+s.version+' · <button id="up" style="font:inherit;border:1px solid #111;background:#111;color:#fff;padding:6px 10px">Update to '+s.latest+'</button>':
+ "Version "+s.version+(s.update==="failed"?" · last update failed, try again":" · up to date")+' · <a href="#" id="chk" style="color:#6E6E73">check now</a>';
+const up=document.getElementById("up"),chk=document.getElementById("chk");
+if(up)up.onclick=()=>fetch("/update",{method:"POST"}).then(()=>setTimeout(poll,1500));
+if(chk)chk.onclick=e=>{e.preventDefault();fetch("/update",{method:"POST"}).then(()=>setTimeout(poll,1500))};
+if(s.update==="installing"||s.update==="checking")setTimeout(poll,3000);
 if(s.ip)document.getElementById("ip").innerHTML='Faster link: <a href="http://'+s.ip+'/">http://'+s.ip+'/</a> (bookmark it)'};
 const send=q=>fetch("/set?"+q,{method:"POST"}).then(r=>r.json()).then(show);
-fetch("/status").then(r=>r.json()).then(show);
+const poll=()=>fetch("/status").then(r=>r.json()).then(show).catch(()=>setTimeout(poll,3000));
+poll();
 b.forEach(x=>x.onclick=()=>send("mode="+x.dataset.m));
 sc.forEach(x=>x.onclick=()=>send("mode=movie&scene="+x.dataset.s));
 let busy=0,want=0;
@@ -354,15 +414,19 @@ lv.oninput=pushLv;
 </script></body></html>)HTML";
 
 void sendStatus() {
-  char json[128];
-  snprintf(json, sizeof json, "{\"mode\":\"%s\",\"movie\":%u,\"scene\":\"%s\",\"version\":\"%s\",\"ip\":\"%s\"}",
-           MODE_NAMES[mode], movieLevel, SCENE_NAMES[movieSceneId], FW_VERSION, WiFi.localIP().toString().c_str());
+  static const char* UPD[] = {"idle", "checking", "installing", "failed"};
+  char json[224];
+  snprintf(json, sizeof json,
+           "{\"mode\":\"%s\",\"movie\":%u,\"scene\":\"%s\",\"version\":\"%s\",\"ip\":\"%s\",\"latest\":\"%s\",\"update\":\"%s\"}",
+           MODE_NAMES[mode], movieLevel, SCENE_NAMES[movieSceneId], FW_VERSION, WiFi.localIP().toString().c_str(),
+           latestVersion, UPD[updState]);
   server.send(200, "application/json", json);
 }
 
 void startControlPage() {
   server.on("/", HTTP_GET, []() { server.send_P(200, "text/html", PAGE); });
   server.on("/status", HTTP_GET, sendStatus);
+  server.on("/update", HTTP_POST, []() { updateRequested = true; sendStatus(); });
   server.on("/pause", HTTP_GET, []() { server.send_P(200, "text/html", PAUSE_PAGE); });
   server.on("/pause/status", HTTP_GET, sendPauseStatus);
   server.on("/pause/start", HTTP_POST, []() { startPause(); sendPauseStatus(); });
@@ -566,6 +630,12 @@ void loop() {
       out[i * 3 + 1] = (uint8_t)min(255.0f, out[i * 3 + 1] * keep + toByte(c.g, 200) + 0.5f);
       out[i * 3 + 2] = (uint8_t)min(255.0f, out[i * 3 + 2] * keep + toByte(c.b, 200) + 0.5f);
     }
+  }
+  // installing an update: a slow purple dot so you know not to unplug it
+  if (updState == UPD_INSTALLING) {
+    memset(out, 0, sizeof(out));
+    int p = (millis() / 80) % NUM_LEDS;
+    out[p * 3] = 60; out[p * 3 + 2] = 120;
   }
   float ps = powerScale(out, NUM_LEDS * 3, MAX_STRIP_MA);
   for (int i = 0; i < NUM_LEDS; i++)
