@@ -45,7 +45,7 @@
 #define MOVIE_CAP 255       // Movie mode can go bright; the power limit below keeps it safe
 #define MAX_STRIP_MA 1000   // whole-strip current budget (a USB port gives 1-2 A)
 #define MAX_PLANES 24
-#define FW_VERSION "1.4.2"
+#define FW_VERSION "1.5.0"
 // Updates over Wi-Fi: the board compares its version with the one the site
 // publishes and installs the new app image itself (Wi-Fi and settings kept).
 #define UPDATE_MANIFEST "https://surya-portfolio-mu.vercel.app/sky-strip/manifest.json"
@@ -387,7 +387,7 @@ p{font-size:13px;color:#6E6E73;margin:18px 0 0}</style></head><body><main><h1>Sk
 </div>
 <label for="lv">Movie brightness</label><input id="lv" type="range" min="5" max="100">
 <p><a href="/pause" style="color:#111">Pause button (breathing light) →</a></p>
-<p><a href="/sync" style="color:#111">Sync with your screen + music →</a></p>
+<p><a href="/sync" style="color:#111">Movie &amp; music sync →</a></p>
 <p id="ip"></p>
 <p id="ver"></p>
 <p>Sky: planes, lightning and the ISS. Movie: slow-moving colours, no flashes. Tapping a colour switches to Movie. The BOOT button on the board also cycles the modes.</p>

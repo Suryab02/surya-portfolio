@@ -1,9 +1,15 @@
-// Screen + music sync page, served by the board at http://sky-strip.local/sync
+// Movie / music sync page, served by the board at http://sky-strip.local/sync
 //
-// The browser records the screen (and its sound) with getDisplayMedia, works
-// out a colour for every LED from the screen's top and side edges, makes the
-// brightness jump with the bass, and streams 60 RGB triples to the board over
-// a WebSocket on port 81. Nothing leaves your home network.
+// One button. The browser records the chosen tab or screen with its sound
+// (getDisplayMedia) and streams 60 RGB triples to the board over a WebSocket
+// on port 81. Nothing leaves your home network.
+//
+//   Film  (default): the whole strip shows ONE calm colour, the overall colour
+//         of the film, changing smoothly; it glows brighter in loud moments
+//         and flares on big hits. Netflix, Prime and Hotstar block the
+//         picture (it arrives black), so there the strip keeps a warm glow and
+//         follows the sound only.
+//   Music: the strip pulses on every beat in one slowly changing colour.
 //
 // Browsers only allow screen recording on secure pages. This page is plain
 // http (it lives on the board), so Chrome needs one setting, explained on the
@@ -14,48 +20,38 @@ const char SYNC_PAGE[] PROGMEM = R"HTML(<!doctype html><html lang="en"><head><me
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Sky Strip sync</title><style>
 :root{--ink:#111;--mute:#6E6E73;--acc:#FF4F00}
 body{margin:0;background:#fff;color:var(--ink);font:16px/1.45 "Helvetica Neue",Helvetica,Arial,sans-serif}
-main{max-width:520px;padding:24px 20px}h1{font-size:15px;margin:0 0 18px;border-bottom:1px solid var(--ink);padding-bottom:10px}
+main{max-width:460px;padding:24px 20px}h1{font-size:15px;margin:0 0 18px;border-bottom:1px solid var(--ink);padding-bottom:10px}
 h1 a{color:var(--mute);font-weight:400;float:right;text-decoration:none}
-button.big{width:100%;font:inherit;font-size:18px;padding:18px;border:1px solid var(--ink);background:var(--ink);color:#fff;text-align:left}
-button.big.stop{background:#fff;color:var(--ink)}
-.seg{display:flex;margin-top:8px}.seg button{flex:1;font:inherit;font-size:14px;padding:12px 8px;border:1px solid var(--ink);background:#fff;color:var(--ink);text-align:left}
-.seg button+button{border-left:0}.seg button.on{background:var(--ink);color:#fff}
+.seg{display:flex}.seg button{flex:1;font:inherit;padding:14px 10px;border:1px solid var(--ink);background:#fff;color:var(--ink);text-align:left}
+.seg button+button{border-left:0}.seg button.on{background:var(--ink);color:#fff}.seg small{display:block;font-size:12px;opacity:.7}
+#go{width:100%;margin-top:14px;font:inherit;font-size:20px;padding:20px;border:1px solid var(--ink);background:var(--ink);color:#fff;text-align:left}
+#go.stop{background:#fff;color:var(--ink)}
+#sw{height:56px;margin-top:14px;border:1px solid var(--ink);background:#000;transition:background .15s}
+#st{font-size:14px;margin:10px 0 0;min-height:1.4em}
 label{display:block;font-size:12px;color:var(--mute);margin:22px 0 6px}input[type=range]{width:100%;accent-color:var(--acc)}
-#bar{display:flex;height:22px;margin-top:22px;border:1px solid var(--ink)}#bar i{flex:1}
-#st{font-size:13px;color:var(--mute);margin:10px 0 0;min-height:1.4em}
 .note{border:1px solid var(--acc);padding:14px 16px;margin:0 0 20px;font-size:14px}.note b{display:block;margin-bottom:6px}
 .note ol{margin:8px 0 0;padding-left:20px}.note code{background:#f2f2f2;padding:1px 4px;word-break:break-all}
-p.small{font-size:13px;color:var(--mute);margin:18px 0 0}
+p.small{font-size:13px;color:var(--mute);margin:20px 0 0}
 </style></head><body><main>
-<h1>Screen + music sync <a href="/">‹ back</a></h1>
+<h1>Movie &amp; music sync <a href="/">‹ back</a></h1>
 <div class="note" id="flag" hidden><b>One-time Chrome setting (2 min)</b>
-Chrome only allows screen recording on secure pages. Tell it this page is OK:
-<ol><li>Copy this address: <code>chrome://flags/#unsafely-treat-insecure-origin-as-secure</code> and paste it in a new tab.</li>
+<ol><li>Open a new tab and paste: <code>chrome://flags/#unsafely-treat-insecure-origin-as-secure</code></li>
 <li>In the box, paste: <code id="origins"></code></li>
-<li>Set it to <b>Enabled</b>, then press <b>Relaunch</b>.</li>
-<li>Come back to this page.</li></ol></div>
-<button class="big" id="go">Start sync</button>
+<li>Set it to <b>Enabled</b>, press <b>Relaunch</b>, then come back here.</li></ol></div>
+<div class="seg" id="mode"><button data-v="film">Film<small>calm, one colour</small></button><button data-v="music">Music<small>pulses on the beat</small></button></div>
+<button id="go">Start</button>
+<div id="sw"></div>
 <p id="st"></p>
-<div id="bar"></div>
-<label>What drives the lights</label>
-<div class="seg" id="mix"><button data-v="both">Screen + music</button><button data-v="screen">Screen only</button><button data-v="music">Music only</button></div>
-<label for="bass">Beat strength</label><input id="bass" type="range" min="0" max="100" value="70">
 <label for="lv">Brightness</label><input id="lv" type="range" min="10" max="100" value="100">
-<label>Where the strip starts (seen from your chair)</label>
-<div class="seg" id="side"><button data-v="right">Top right</button><button data-v="left">Top left</button></div>
-<label for="top">LEDs across the top (the rest go down the side)</label><input id="top" type="range" min="20" max="60" value="48">
-<p class="small">When Chrome asks what to share: pick <b>Entire screen</b> and switch on <b>Also share system audio</b> (for Spotify, VLC, any app), or pick a <b>Chrome tab</b> with <b>Also share tab audio</b> (YouTube, Spotify web). Keep this page in its own small window, not a background tab, so it keeps running. Netflix, Prime and Hotstar block screen recording: there the lights follow the sound only.</p>
+<p class="small">Press Start, pick the <b>tab</b> playing your film or music and switch on <b>Also share tab audio</b>. For the Spotify or Netflix app, pick <b>Entire screen</b> and switch on <b>Also share system audio</b>. Netflix, Prime and Hotstar block the picture, so there the strip glows warm and follows the sound.</p>
 </main><script>
-const N=60,$=id=>document.getElementById(id);
-const opt={mix:"both",side:"right",top:48,bass:.7,lv:1};
-try{Object.assign(opt,JSON.parse(localStorage.syncOpt||"{}"))}catch(e){}
-const save=()=>{try{localStorage.syncOpt=JSON.stringify(opt)}catch(e){}};
-function seg(id,key){const bs=[...$(id).children];const show=()=>bs.forEach(b=>b.classList.toggle("on",b.dataset.v===opt[key]));
- bs.forEach(b=>b.onclick=()=>{opt[key]=b.dataset.v;save();show()});show()}
-seg("mix","mix");seg("side","side");
-for(const[k,s]of[["bass",100],["lv",100],["top",1]]){$(k).value=opt[k]*s;$(k).oninput=()=>{opt[k]=$(k).value/s;save()}}
-for(let i=0;i<N;i++)$("bar").appendChild(document.createElement("i"));
-const cells=[...$("bar").children];
+const N=60,W=48,H=27,$=id=>document.getElementById(id);
+const opt={mode:"film",lv:1};
+try{Object.assign(opt,JSON.parse(localStorage.sync2||"{}"))}catch(e){}
+const save=()=>{try{localStorage.sync2=JSON.stringify(opt)}catch(e){}};
+const mb=[...$("mode").children],showMode=()=>mb.forEach(b=>b.classList.toggle("on",b.dataset.v===opt.mode));
+mb.forEach(b=>b.onclick=()=>{opt.mode=b.dataset.v;save();showMode()});showMode();
+$("lv").value=opt.lv*100;$("lv").oninput=()=>{opt.lv=$("lv").value/100;save()};
 if(!window.isSecureContext||!navigator.mediaDevices||!navigator.mediaDevices.getDisplayMedia){
  $("flag").hidden=false;$("origins").textContent="http://sky-strip.local,http://"+location.hostname;$("go").disabled=true}
 
@@ -64,123 +60,100 @@ let ws=null,wsOk=false;
 function connect(){ws=new WebSocket("ws://"+location.hostname+":81/");ws.binaryType="arraybuffer";
  ws.onopen=()=>{wsOk=true};ws.onclose=()=>{wsOk=false;if(running)setTimeout(connect,1000)};ws.onerror=()=>{}}
 
-// ---- capture
-let stream=null,running=false,video=null,ac=null,an=null,freq=null,reader=null,lastFrameAt=0;
-const W=64,H=36,cv=document.createElement("canvas");cv.width=W;cv.height=H;const cx=cv.getContext("2d",{willReadFrequently:true});
-const frame=new Uint8Array(N*3),fresh=new Float32Array(N*3),act=new Float32Array(W*H),prevL=new Float32Array(W*H),box=[0,0,W,H];let seen=false;
-let pulse=0,hueT=0,lastHue=0,prevSpec=null,fluxHist=[],lastBeat=0,lvl=0,lvlMin=1,lvlMax=0,startedAt=0;
-
-const lumOf=(d,p)=>d[p]*.3+d[p+1]*.59+d[p+2]*.11;
-function rgb2hsv(r,g,b){const mx=Math.max(r,g,b),mn=Math.min(r,g,b),d=mx-mn;let h=0;
- if(d>0){h=mx===r?((g-b)/d)%6:mx===g?(b-r)/d+2:(r-g)/d+4;h/=6;if(h<0)h+=1}return[h,mx?d/mx:0,mx/255]}
-function hsv2rgb(h,s,v){const f=n=>{const k=(n+h*6)%6;return v*(1-s*Math.max(0,Math.min(k,4-k,1)))};return[f(5)*255,f(3)*255,f(1)*255]}
-
-// Average colour of a box, leaning toward its brighter pixels so a fireball on a
-// dark sky reads as orange, not brown.
-function boxColour(d,x0,y0,x1,y1){let r=0,g=0,b=0,n=0;
- for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++){const p=(y*W+x)*4,w=1+lumOf(d,p)/40;r+=d[p]*w;g+=d[p+1]*w;b+=d[p+2]*w;n+=w}
- return n?[r/n,g/n,b/n]:[0,0,0]}
-
-// Work out the colour every LED should show from the current picture.
-function screenColours(d){
- // skip black bars above/below (and beside) the film
- // and any page around a video that isn't full screen: the film is the part of
- // the picture that keeps changing, so track per-pixel motion and use its box
- let y0=0,y1=H,x0=0,x1=W;
- const first=!seen;seen=true;
- for(let k=0;k<W*H;k++){const l=lumOf(d,k*4);if(!first)act[k]=act[k]*.94+Math.abs(l-prevL[k])*.06;prevL[k]=l}
+// ---- picture: overall colour of the moving part of the screen (the film)
+const cv=document.createElement("canvas");cv.width=W;cv.height=H;const cx=cv.getContext("2d",{willReadFrequently:true});
+const act=new Float32Array(W*H),prevL=new Float32Array(W*H),box=[0,0,W,H];let seen=false,gotFrame=false;
+const lum=(d,p)=>d[p]*.3+d[p+1]*.59+d[p+2]*.11;
+function filmColour(){
+ const d=cx.getImageData(0,0,W,H).data,first=!seen;seen=true;
+ for(let k=0;k<W*H;k++){const l=lum(d,k*4);if(!first)act[k]=act[k]*.94+Math.abs(l-prevL[k])*.06;prevL[k]=l}
  const rows=new Array(H).fill(0),cols=new Array(W).fill(0);
  for(let y=0;y<H;y++)for(let x=0;x<W;x++)if(act[y*W+x]>1.2){rows[y]++;cols[x]++}
  const mr=Math.max(...rows),mc=Math.max(...cols);
- if(mr>=3&&mc>=3){const ry=rows.map(v=>v>=mr*.25),cx2=cols.map(v=>v>=mc*.25);
-  const b0=ry.indexOf(true),b1=H-ry.slice().reverse().indexOf(true),c0=cx2.indexOf(true),c1=W-cx2.slice().reverse().indexOf(true);
-  // move the remembered box toward the moving area (quick to grow, slow to shrink)
-  const mv=(o,n,grow)=>o+(n-o)*(grow?.5:.05);
-  box[0]=mv(box[0],c0,c0<box[0]);box[1]=mv(box[1],b0,b0<box[1]);box[2]=mv(box[2],c1,c1>box[2]);box[3]=mv(box[3],b1,b1>box[3])}
- x0=Math.max(0,Math.floor(box[0]));y0=Math.max(0,Math.floor(box[1]));x1=Math.min(W,Math.ceil(box[2]));y1=Math.min(H,Math.ceil(box[3]));
- // then skip black bars inside that box
- const rowL=y=>{let s=0;for(let x=x0;x<x1;x++)s+=lumOf(d,(y*W+x)*4);return s/(x1-x0)};
- const colL=x=>{let s=0;for(let y=y0;y<y1;y++)s+=lumOf(d,(y*W+x)*4);return s/(y1-y0)};
- while(y0<y1-3&&rowL(y0)<14)y0++;while(y1>y0+3&&rowL(y1-1)<14)y1--;
- while(x0<x1-3&&colL(x0)<14)x0++;while(x1>x0+3&&colL(x1-1)<14)x1--;
- if(y1-y0<3||x1-x0<3)return null;   // the whole picture is black
- const all=boxColour(d,x0,y0,x1,y1),top=Math.round(opt.top),cw=x1-x0,ch=y1-y0;
- const depth=Math.max(4,Math.round(ch*.45)),half=Math.max(2,Math.round(cw/top));
- const sd=Math.max(4,Math.round(cw*.2));
- for(let i=0;i<N;i++){let c;
-  if(i<top){let u=top>1?i/(top-1):0;if(opt.side==="right")u=1-u;const mx=Math.round(x0+u*(cw-1));
-   c=boxColour(d,Math.max(x0,mx-half),y0,Math.min(x1,mx+half+1),Math.min(y1,y0+depth))}
-  else{const side=N-top,v=side>1?(i-top)/(side-1):0,my=Math.round(y0+v*(ch-1)),hy=Math.max(2,Math.round(ch/side));
-   const a=opt.side==="right"?x0:x1-sd;c=boxColour(d,a,Math.max(y0,my-hy),a+sd,Math.min(y1,my+hy+1))}
-  for(let j=0;j<3;j++)fresh[i*3+j]=c[j]*.65+all[j]*.35}
- return true}
+ if(mr>=3&&mc>=3){const r=rows.map(v=>v>=mr*.25),c=cols.map(v=>v>=mc*.25);
+  const n=[c.indexOf(true),r.indexOf(true),W-c.slice().reverse().indexOf(true),H-r.slice().reverse().indexOf(true)];
+  for(let i=0;i<4;i++){const grow=i<2?n[i]<box[i]:n[i]>box[i];box[i]+=(n[i]-box[i])*(grow?.5:.05)}}
+ const x0=Math.floor(box[0]),y0=Math.floor(box[1]),x1=Math.ceil(box[2]),y1=Math.ceil(box[3]);
+ // average, leaning toward brighter pixels so a fireball reads orange, not brown
+ let R=0,G=0,B=0,n=0,L=0,cnt=0;
+ for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++){const p=(y*W+x)*4,l=lum(d,p),w=1+l/40;R+=d[p]*w;G+=d[p+1]*w;B+=d[p+2]*w;n+=w;L+=l;cnt++}
+ if(!cnt||L/cnt<6)return null;   // black picture (dark scene, or Netflix blocking it)
+ return[R/n,G/n,B/n]}
 
+// ---- sound: loudness and beats
+let ac=null,an=null,freq=null,prevSpec=null,fluxHist=[],lastBeat=0,pulse=0,loud=0,loudMin=1,loudMax=0;
+function listen(){
+ if(!an)return;
+ an.getByteFrequencyData(freq);const hz=ac.sampleRate/an.fftSize,lo=Math.max(1,Math.floor(30/hz)),hi=Math.ceil(220/hz);
+ if(!prevSpec)prevSpec=new Uint8Array(freq.length);
+ let flux=0,all=0;
+ for(let k=lo;k<=hi;k++){const d=freq[k]-prevSpec[k];if(d>0)flux+=d}
+ for(let k=1;k<freq.length/4;k++)all+=freq[k];
+ prevSpec.set(freq);fluxHist.push(flux);if(fluxHist.length>45)fluxHist.shift();
+ const m=fluxHist.reduce((a,b)=>a+b,0)/fluxHist.length,sd=Math.sqrt(fluxHist.reduce((a,b)=>a+(b-m)*(b-m),0)/fluxHist.length);
+ const now=performance.now();
+ if(flux>m+1.3*sd+3&&now-lastBeat>170){pulse=1;lastBeat=now}else pulse*=.82;
+ const l=all/(freq.length/4*255);loud=loud*.9+l*.1;
+ loudMin=Math.min(loudMin+.0008,loud);loudMax=Math.max(loudMax-.0008,loud)}
+
+function hsv(h,s,v){const f=n=>{const k=(n+h*6)%6;return v*(1-s*Math.max(0,Math.min(k,4-k,1)))};return[f(5)*255,f(3)*255,f(1)*255]}
+function toHsv(r,g,b){const mx=Math.max(r,g,b),mn=Math.min(r,g,b),d=mx-mn;let h=0;
+ if(d>0){h=mx===r?((g-b)/d)%6:mx===g?(b-r)/d+2:(r-g)/d+4;h/=6;if(h<0)h+=1}return[h,mx?d/mx:0,mx/255]}
+
+// ---- one frame for the strip
+const cur=[0,0,0],frame=new Uint8Array(N*3);let hue=.08,lastFilm=[255,140,50],running=false,picture=false;
 function tick(){
  if(!running)return;
- // music: detect beats as sudden rises in the bass (spectral flux) compared
- // with the last ~1.5 s, so it works for quiet songs and loud trailers alike
- if(an){an.getByteFrequencyData(freq);const hz=ac.sampleRate/an.fftSize,lo=Math.max(1,Math.floor(30/hz)),hi=Math.ceil(220/hz);
-  if(!prevSpec)prevSpec=new Uint8Array(freq.length);
-  let flux=0,e=0;for(let k=lo;k<=hi;k++){const d=freq[k]-prevSpec[k];if(d>0)flux+=d;e+=freq[k]}
-  prevSpec.set(freq);
-  fluxHist.push(flux);if(fluxHist.length>45)fluxHist.shift();
-  const m=fluxHist.reduce((a,b)=>a+b,0)/fluxHist.length,sd=Math.sqrt(fluxHist.reduce((a,b)=>a+(b-m)*(b-m),0)/fluxHist.length);
-  const now=performance.now();
-  if(flux>m+1.3*sd+3&&now-lastBeat>170){pulse=1;lastBeat=now;hueT+=.07}else pulse*=.8;
-  // overall bass loudness, scaled to its recent range: the strip also swells with it
-  lvl=lvl*.7+(e/((hi-lo+1)*255))*.3;lvlMin=Math.min(lvlMin+.0015,lvl);lvlMax=Math.max(lvlMax-.0015,lvl)}
- const useScreen=opt.mix!=="music",useMusic=opt.mix!=="screen"&&an;
- let ok=null;
- if(useScreen&&video&&video.videoWidth>0&&!reader)cx.drawImage(video,0,0,W,H);
- if(useScreen&&(reader?lastFrameAt:video&&video.videoWidth>0))ok=screenColours(cx.getImageData(0,0,W,H).data);
- hueT+=.002;
- const swell=lvlMax-lvlMin>.04?(lvl-lvlMin)/(lvlMax-lvlMin):0;
- const beatK=useMusic?Math.max(pulse,.3*swell):0,depth=.9*opt.bass*Math.min(1,lvlMax*8);  // no dimming in silence   // how far the light dips between beats
- for(let i=0;i<N;i++){let h,s,v;
-  if(ok){[h,s,v]=rgb2hsv(fresh[i*3],fresh[i*3+1],fresh[i*3+2]);
-   if(v>.04&&s>.08)lastHue=h;
-   s=Math.min(1,s*1.4);                         // a wall needs more vivid colour than a screen
-   v=.12+.88*Math.pow(v,.55)}                   // lift dark scenes so they still glow
-  else if(opt.mix==="music"&&an){h=(hueT+i/N*.5)%1;s=1;v=1}  // music only: colours that move on every beat
-  else{h=lastHue;s=.85;v=ok===null&&useMusic?.55:.08}          // dark picture: keep the last scene colour
-  if(useMusic)v*=1-depth+depth*beatK;                          // dim between beats, full on the beat
-  const c=hsv2rgb(h,s,Math.min(1,v*opt.lv));
-  for(let j=0;j<3;j++)frame[i*3+j]=Math.round(frame[i*3+j]*.2+c[j]*.8)}
- for(let i=0;i<N;i++)cells[opt.side==="right"?N-1-i:i].style.background=`rgb(${frame[i*3]},${frame[i*3+1]},${frame[i*3+2]})`;
+ listen();
+ const sound=an&&loudMax>.02,swell=loudMax-loudMin>.03?(loud-loudMin)/(loudMax-loudMin):.5;
+ let target,k;
+ if(opt.mode==="film"){
+  const c=gotFrame?filmColour():null;picture=!!c;
+  if(c){let[h,s,v]=toHsv(...c);s=Math.min(1,s*1.25);v=.25+.75*Math.pow(v,.6);lastFilm=hsv(h,s,1);target=hsv(h,s,v)}
+  else target=lastFilm.map(x=>x*.6);                   // dark or blocked picture: keep a warm/last colour
+  k=sound?.55+.45*swell+.35*pulse:1;                    // brighter when loud, a small flare on big hits
+ }else{
+  if(pulse>.99)hue=(hue+.04)%1;                         // colour drifts a little on each beat
+  target=hsv(hue,.9,1);
+  k=sound?.12+.88*Math.max(pulse,.25*swell):.6;
+ }
+ k=Math.min(1.15,k)*opt.lv;
+ const ease=opt.mode==="film"?.12:.5;                  // film changes smoothly, music snaps to the beat
+ for(let j=0;j<3;j++)cur[j]+=(Math.min(255,target[j]*k)-cur[j])*ease;
+ for(let i=0;i<N;i++)for(let j=0;j<3;j++)frame[i*3+j]=Math.round(cur[j]);
+ $("sw").style.background=`rgb(${cur.map(Math.round).join(",")})`;
  if(wsOk&&ws.bufferedAmount===0)ws.send(frame);
- const pic=!useScreen?"screen off":ok?"screen ✓":(reader?lastFrameAt:video&&video.videoWidth)?"screen dark":"no picture yet";
- $("st").textContent=(wsOk?"Connected to strip":"Connecting to strip…")+" · "+pic+" · "+(an?(pulse>.6?"sound ✓ ●":"sound ✓"):"no sound: tick “Also share audio”");
+ $("st").textContent=!wsOk?"Connecting to the strip…":!an?"Synced, but no sound shared: next time switch on “Share audio”.":
+  opt.mode==="film"&&!picture?"Synced ✓ · picture dark or blocked, following the sound":"Synced ✓";
 }
 
-// Frames: read every captured frame directly when the browser allows it
-// (keeps working while this window is hidden behind the film), otherwise
-// sample a <video> element on a timer.
+// ---- capture
+let stream=null,reader=null,video=null;
 async function readFrames(track){
  reader=new MediaStreamTrackProcessor({track}).readable.getReader();
  while(running){const{value:f,done}=await reader.read();if(done||!f)break;
-  try{const bm=await createImageBitmap(f,{resizeWidth:W,resizeHeight:H,resizeQuality:"low"});cx.drawImage(bm,0,0);bm.close();lastFrameAt=performance.now();tick()}
+  try{const bm=await createImageBitmap(f,{resizeWidth:W,resizeHeight:H,resizeQuality:"low"});cx.drawImage(bm,0,0);bm.close();gotFrame=true}
   catch(e){}finally{f.close()}}}
-// A worker keeps a backup timer running when this window isn't focused.
+// A worker timer keeps this running while the window is behind the film.
 const worker=new Worker(URL.createObjectURL(new Blob(["setInterval(()=>postMessage(0),33)"],{type:"text/javascript"})));
-worker.onmessage=()=>{if(!reader||performance.now()-lastFrameAt>120)tick()};
+worker.onmessage=()=>{if(video&&video.videoWidth){cx.drawImage(video,0,0,W,H);gotFrame=true}tick()};
 
 async function start(){
  try{stream=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:30,width:640},audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false},systemAudio:"include",selfBrowserSurface:"exclude"})}
  catch(e){$("st").textContent="Sharing was cancelled.";return}
- running=true;$("go").textContent="Stop sync";$("go").classList.add("stop");
+ running=true;$("go").textContent="Stop";$("go").classList.add("stop");
  const vt=stream.getVideoTracks()[0];
  const useVideo=()=>{if(reader){reader.cancel().catch(()=>{});reader=null}
   video=document.createElement("video");video.muted=true;video.srcObject=new MediaStream([vt]);video.play().catch(()=>{})};
- startedAt=performance.now();
- if(window.MediaStreamTrackProcessor){readFrames(vt.clone()).catch(useVideo);
-  setTimeout(()=>{if(running&&!lastFrameAt)useVideo()},1500)}   // no frames this way: fall back
+ if(window.MediaStreamTrackProcessor){readFrames(vt.clone()).catch(useVideo);setTimeout(()=>{if(running&&!gotFrame)useVideo()},1500)}
  else useVideo();
  if(stream.getAudioTracks().length){ac=new AudioContext();const src=ac.createMediaStreamSource(new MediaStream(stream.getAudioTracks()));
   an=ac.createAnalyser();an.fftSize=2048;an.smoothingTimeConstant=.2;src.connect(an);freq=new Uint8Array(an.frequencyBinCount)}
  vt.onended=stop;connect()}
-function stop(){running=false;seen=false;act.fill(0);box.splice(0,4,0,0,W,H);if(reader){reader.cancel().catch(()=>{});reader=null}lastFrameAt=0;
- if(stream)stream.getTracks().forEach(t=>t.stop());if(ac)ac.close();an=null;ac=null;video=null;stream=null;
- if(ws){ws.onclose=null;ws.close()}wsOk=false;$("go").textContent="Start sync";$("go").classList.remove("stop");$("st").textContent="Stopped. The strip goes back to its normal mode.";
- cells.forEach(c=>c.style.background="")}
+function stop(){running=false;seen=false;gotFrame=false;act.fill(0);box.splice(0,4,0,0,W,H);
+ if(reader){reader.cancel().catch(()=>{});reader=null}
+ if(stream)stream.getTracks().forEach(t=>t.stop());if(ac)ac.close();an=null;ac=null;video=null;stream=null;prevSpec=null;fluxHist=[];loudMin=1;loudMax=0;
+ if(ws){ws.onclose=null;ws.close()}wsOk=false;$("go").textContent="Start";$("go").classList.remove("stop");
+ $("st").textContent="Stopped. The strip goes back to its normal mode.";$("sw").style.background="#000"}
 $("go").onclick=()=>running?stop():start();
 </script></body></html>)HTML";
