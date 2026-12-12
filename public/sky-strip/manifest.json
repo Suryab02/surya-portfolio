@@ -1,11 +1,18 @@
 {
   "name": "Sky Strip",
-  "version": "1.5.1",
+  "version": "1.6.0",
   "new_install_prompt_erase": true,
   "builds": [
     {
       "chipFamily": "ESP32-C3",
-      "parts": [{ "path": "sky-strip.merged.bin", "offset": 0 }]
+      "parts": [
+        {
+          "path": "sky-strip.merged.bin",
+          "offset": 0
+        }
+      ]
     }
-  ]
+  ],
+  "sig": "MEYCIQCKnbynyiIv0EOexc6SoVDFWN/joch020Y2WE43rce0jAIhALhWjdXQ1eyPonJyK38ZUA0hkzePCjpgEVRTovM8A0Wu",
+  "size": 1356064
 }
