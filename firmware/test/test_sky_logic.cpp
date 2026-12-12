@@ -86,6 +86,11 @@ int main() {
   float ps = powerScale(allOn, 180, 1000);
   CHECK(ps < 1 && near(ps * 180 * 20, 1000, 1), "power limit scales an all-white strip down to the budget");
   uint8_t noLight[180] = {0}; CHECK(powerScale(noLight, 180, 1000) == 1.0f, "power limit leaves a dark strip alone");
+  CHECK(breathLevel(0) < 0.01f && breathLevel(4) > 0.99f && breathLevel(10) < 0.01f, "breath: empty at 0 s, full at 4 s, empty again at 10 s");
+  CHECK(breathLevel(2) > 0.4f && breathLevel(2) < 0.6f && breathLevel(7) > 0.4f && breathLevel(7) < 0.6f, "breath: halfway in at 2 s, halfway out at 7 s");
+  CHECK(near(breathLevel(13), breathLevel(3), 1e-4f), "breath repeats every 10 s");
+  CHECK(breathBand(24, 24, 24, 1) == 1.0f && breathBand(0, 24, 24, 0) == 0.0f, "breath band: full at centre, edges dark when lungs empty");
+  CHECK(breathBand(10, 24, 24, 1) > 0.9f && breathBand(10, 24, 24, 0) == 0.0f, "breath band grows outward as you breathe in");
   CHECK(movieEdge(0, N) < movieEdge(3, N) && movieEdge(30, N) == 1.0f && near(movieEdge(59, N), movieEdge(0, N), 1e-6f),
         "movie glow fades at both ends, full in the middle");
 
