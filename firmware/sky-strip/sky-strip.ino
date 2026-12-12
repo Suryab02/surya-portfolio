@@ -39,6 +39,9 @@
 #include "sky_state.h"
 #include "sync_page.h"
 #include "pause_page.h"
+#define ESPALEXA_MAXDEVICES 2
+#define ESPALEXA_NO_SUBPAGE      // no extra info page
+#include <Espalexa.h>            // Alexa finds the strip as a Hue light on the home Wi-Fi, no cloud
 #include <WebSocketsServer.h>  // data types live here so Arduino's auto-generated prototypes can see them
 
 #define LED_PIN 10
@@ -48,7 +51,7 @@
 #define MOVIE_CAP 255       // Movie mode can go bright; the power limit below keeps it safe
 #define MAX_STRIP_MA 1000   // whole-strip current budget (a USB port gives 1-2 A)
 #define MAX_PLANES 24
-#define FW_VERSION "1.6.1"
+#define FW_VERSION "1.7.0"
 // Updates over Wi-Fi: the board compares its version with the one the site
 // publishes and installs the new app image itself (Wi-Fi and settings kept).
 #define UPDATE_MANIFEST "https://surya-portfolio-mu.vercel.app/sky-strip/manifest.json"
@@ -152,12 +155,16 @@ const char* MODE_NAMES[] = {"sky", "movie", "off"};
 volatile uint8_t mode = MODE_SKY;
 volatile uint8_t movieLevel = 80;  // 5..100 percent of MOVIE_CAP
 volatile uint8_t movieSceneId = 1; // see movieScene(): 0 warm, 1 cinema, 2 sunset, 3 ocean, 4 rainbow, 5 red
-const char* SCENE_NAMES[] = {"warm", "cinema", "sunset", "ocean", "rainbow", "red"};
+const char* SCENE_NAMES[] = {"warm", "cinema", "sunset", "ocean", "rainbow", "red", "custom"};
+const uint8_t SCENE_CUSTOM = MOVIE_SCENES;  // one solid colour, chosen by voice ("Alexa, set Sky Strip to green")
+RGB customColour = {255, 0, 0};
 float modeFade[3] = {1, 0, 0};     // cross-fade weights so switching is smooth
 
 void saveMode() {
   prefs.begin("skystrip", false);
   prefs.putUChar("mode", mode); prefs.putUChar("movie2", movieLevel); prefs.putUChar("scene", movieSceneId);
+  uint8_t cc[3] = {(uint8_t)customColour.r, (uint8_t)customColour.g, (uint8_t)customColour.b};
+  prefs.putBytes("custom", cc, 3);
   prefs.end();
 }
 
@@ -172,7 +179,9 @@ void loadSettings() {
   cfg.facingDeg = prefs.getFloat("facing", cfg.facingDeg);
   mode = prefs.getUChar("mode", MODE_SKY) % 3;
   movieLevel = constrain(prefs.getUChar("movie2", 80), 5, 100);
-  movieSceneId = prefs.getUChar("scene", 1) % MOVIE_SCENES;
+  movieSceneId = prefs.getUChar("scene", 1) % (MOVIE_SCENES + 1);
+  uint8_t cc[3];
+  if (prefs.getBytes("custom", cc, 3) == 3) customColour = RGB{(float)cc[0], (float)cc[1], (float)cc[2]};
   prefs.end();
 }
 
@@ -457,6 +466,7 @@ p{font-size:13px;color:#6E6E73;margin:18px 0 0}</style></head><body><main><h1>Sk
 <button style="font:inherit;border:1px solid #111;background:#111;color:#fff;padding:8px 12px">Save</button></form>
 <span id="pwm" style="display:block;font-size:12px;color:#6E6E73;margin-top:6px"></span></div>
 <p>Sky: planes, lightning and the ISS. Movie: slow-moving colours, no flashes. Tapping a colour switches to Movie. The BOOT button on the board also cycles the modes.</p>
+<p><b>Alexa:</b> say "Alexa, discover devices". Then "Alexa, turn on Sky Strip", "set Sky Strip to red" or "to 40 percent", and "turn on Sky Radar" for planes and weather.</p>
 </main><script>
 const b=[...document.querySelectorAll("[data-m]")],sc=[...document.querySelectorAll("[data-s]")],lv=document.getElementById("lv");
 const show=s=>{b.forEach(x=>x.classList.toggle("on",x.dataset.m===s.mode));sc.forEach(x=>x.classList.toggle("on",x.dataset.s===s.scene));lv.value=s.movie;
@@ -514,6 +524,35 @@ void loadPassword() {
   snprintf(liveKey, sizeof liveKey, "%08lx%08lx", (unsigned long)esp_random(), (unsigned long)esp_random());
 }
 
+Espalexa espalexa;
+EspalexaDevice *alexaStrip, *alexaSky;
+
+void onAlexaStrip(EspalexaDevice* d) {
+  switch (d->getLastChangedProperty()) {
+    case EspalexaDeviceProperty::off: mode = MODE_OFF; break;
+    case EspalexaDeviceProperty::hs:
+    case EspalexaDeviceProperty::xy:
+    case EspalexaDeviceProperty::ct:
+      customColour = RGB{(float)d->getR(), (float)d->getG(), (float)d->getB()};
+      movieSceneId = SCENE_CUSTOM;
+      mode = MODE_MOVIE;
+      break;
+    case EspalexaDeviceProperty::bri:
+      movieLevel = constrain(d->getPercent(), 5, 100);
+      mode = MODE_MOVIE;
+      break;
+    default: mode = MODE_MOVIE; break;  // "turn on"
+  }
+  if (alexaSky) alexaSky->setValue(mode == MODE_SKY ? 255 : 0);
+  saveMode();
+}
+
+void onAlexaSky(EspalexaDevice* d) {
+  mode = d->getValue() ? MODE_SKY : MODE_OFF;
+  if (alexaStrip) alexaStrip->setValue(0);
+  saveMode();
+}
+
 void startControlPage() {
   const char* hdrs[] = {"X-Sky", "Authorization"};
   server.collectHeaders(hdrs, 2);
@@ -534,7 +573,9 @@ void startControlPage() {
   server.on("/pause/stop", HTTP_POST, []() { if (allowedChange()) { endPause(); sendPauseStatus(); } });
   server.on("/sync", HTTP_GET, []() { if (allowed()) server.send_P(200, "text/html", SYNC_PAGE); });
   server.on("/favicon.ico", HTTP_GET, []() { server.send(204); });  // browsers ask for it; answer instantly
-  server.onNotFound([]() { server.send(404, "text/plain", "Not found"); });
+  server.onNotFound([]() {  // Alexa's Hue-style calls land here
+    if (!espalexa.handleAlexaApiCall(server.uri(), server.arg(0))) server.send(404, "text/plain", "Not found");
+  });
   server.on("/set", HTTP_POST, []() {
     if (!allowedChange()) return;
     if (server.hasArg("mode")) {
@@ -549,7 +590,15 @@ void startControlPage() {
     saveMode();
     sendStatus();
   });
-  server.begin();
+  // Alexa: "Sky Strip" is a colour light (on = Movie mode, brightness, any
+  // colour); "Sky Radar" switches to the planes-and-weather Sky mode.
+  // Voice control is open to devices on the home Wi-Fi (Alexa can't send the
+  // password), but it can only switch the lights, nothing else.
+  alexaStrip = new EspalexaDevice("Sky Strip", onAlexaStrip, EspalexaDeviceType::extendedcolor, mode == MODE_MOVIE ? 255 : 0);
+  alexaSky = new EspalexaDevice("Sky Radar", onAlexaSky, EspalexaDeviceType::onoff, mode == MODE_SKY ? 255 : 0);
+  espalexa.addDevice(alexaStrip);
+  espalexa.addDevice(alexaSky);
+  if (!espalexa.begin(&server)) server.begin();
   live.begin();
   live.onEvent(onLive);
   if (MDNS.begin("sky-strip")) MDNS.addService("http", "tcp", 80);
@@ -654,7 +703,7 @@ void setup() {
 RGB leds[NUM_LEDS];
 
 void loop() {
-  server.handleClient();
+  espalexa.loop();  // also serves the web pages
   live.loop();
   checkButton();
   double now = nowUnix();
@@ -709,7 +758,7 @@ void loop() {
   float tm = millis() / 1000.0f;
   static uint8_t out[NUM_LEDS * 3];
   for (int i = 0; i < NUM_LEDS; i++) {
-    RGB m = movieScene(movieSceneId, i, NUM_LEDS, tm);
+    RGB m = movieSceneId == SCENE_CUSTOM ? customColour : movieScene(movieSceneId, i, NUM_LEDS, tm);
     float edge = movieEdge(i, NUM_LEDS);
     float ks = modeFade[MODE_SKY], km = modeFade[MODE_MOVIE] * edge;
     out[i * 3]     = (uint8_t)(toByte(leds[i].r, BRIGHTNESS_CAP) * ks + toByte(m.r, movieCap) * km + 0.5f);
