@@ -40,14 +40,14 @@ Chrome only allows screen recording on secure pages. Tell it this page is OK:
 <label>What drives the lights</label>
 <div class="seg" id="mix"><button data-v="both">Screen + music</button><button data-v="screen">Screen only</button><button data-v="music">Music only</button></div>
 <label for="bass">Beat strength</label><input id="bass" type="range" min="0" max="100" value="70">
-<label for="lv">Brightness</label><input id="lv" type="range" min="10" max="100" value="85">
+<label for="lv">Brightness</label><input id="lv" type="range" min="10" max="100" value="100">
 <label>Where the strip starts (seen from your chair)</label>
 <div class="seg" id="side"><button data-v="right">Top right</button><button data-v="left">Top left</button></div>
 <label for="top">LEDs across the top (the rest go down the side)</label><input id="top" type="range" min="20" max="60" value="48">
 <p class="small">When Chrome asks what to share: pick <b>Entire screen</b> and switch on <b>Also share system audio</b> (for Spotify, VLC, any app), or pick a <b>Chrome tab</b> with <b>Also share tab audio</b> (YouTube, Spotify web). Keep this page in its own small window, not a background tab, so it keeps running. Netflix, Prime and Hotstar block screen recording: there the lights follow the sound only.</p>
 </main><script>
 const N=60,$=id=>document.getElementById(id);
-const opt={mix:"both",side:"right",top:48,bass:.7,lv:.85};
+const opt={mix:"both",side:"right",top:48,bass:.7,lv:1};
 try{Object.assign(opt,JSON.parse(localStorage.syncOpt||"{}"))}catch(e){}
 const save=()=>{try{localStorage.syncOpt=JSON.stringify(opt)}catch(e){}};
 function seg(id,key){const bs=[...$(id).children];const show=()=>bs.forEach(b=>b.classList.toggle("on",b.dataset.v===opt[key]));
@@ -65,64 +65,94 @@ function connect(){ws=new WebSocket("ws://"+location.hostname+":81/");ws.binaryT
  ws.onopen=()=>{wsOk=true};ws.onclose=()=>{wsOk=false;if(running)setTimeout(connect,1000)};ws.onerror=()=>{}}
 
 // ---- capture
-let stream=null,running=false,video=null,ac=null,an=null,freq=null,timer=null;
-const cv=document.createElement("canvas");cv.width=64;cv.height=36;const cx=cv.getContext("2d",{willReadFrequently:true});
-const out=new Float32Array(N*3),frame=new Uint8Array(N*3);
-let bassAvg=0,bassPeak=1e-6,pulse=0,hueT=0;
+let stream=null,running=false,video=null,ac=null,an=null,freq=null,reader=null,lastFrameAt=0;
+const W=64,H=36,cv=document.createElement("canvas");cv.width=W;cv.height=H;const cx=cv.getContext("2d",{willReadFrequently:true});
+const frame=new Uint8Array(N*3),fresh=new Float32Array(N*3);
+let bassAvg=0,bassPeak=1e-6,pulse=0,hueT=0,lastHue=0;
 
-// Region of the 64x36 picture that LED i looks at (left/top/width/height).
-function region(i){const top=Math.round(opt.top),W=64,H=36,d=6;
- if(i<top){let u=top>1?i/(top-1):0;if(opt.side==="right")u=1-u;const x=Math.min(W-4,Math.round(u*(W-4)));return[x,0,4,d]}
- const side=N-top;let v=side>1?(i-top)/(side-1):0;const y=Math.min(H-3,Math.round(v*(H-3)));
- const x=opt.side==="right"?0:W-d;return[x,y,d,3]}
+const lumOf=(d,p)=>d[p]*.3+d[p+1]*.59+d[p+2]*.11;
+function rgb2hsv(r,g,b){const mx=Math.max(r,g,b),mn=Math.min(r,g,b),d=mx-mn;let h=0;
+ if(d>0){h=mx===r?((g-b)/d)%6:mx===g?(b-r)/d+2:(r-g)/d+4;h/=6;if(h<0)h+=1}return[h,mx?d/mx:0,mx/255]}
+function hsv2rgb(h,s,v){const f=n=>{const k=(n+h*6)%6;return v*(1-s*Math.max(0,Math.min(k,4-k,1)))};return[f(5)*255,f(3)*255,f(1)*255]}
 
-function hsl(h,s,l){const a=s*Math.min(l,1-l),f=n=>{const k=(n+h*12)%12;return l-a*Math.max(-1,Math.min(k-3,9-k,1))};return[f(0)*255,f(8)*255,f(4)*255]}
+// Average colour of a box, leaning toward its brighter pixels so a fireball on a
+// dark sky reads as orange, not brown.
+function boxColour(d,x0,y0,x1,y1){let r=0,g=0,b=0,n=0;
+ for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++){const p=(y*W+x)*4,w=1+lumOf(d,p)/40;r+=d[p]*w;g+=d[p+1]*w;b+=d[p+2]*w;n+=w}
+ return n?[r/n,g/n,b/n]:[0,0,0]}
+
+// Work out the colour every LED should show from the current picture.
+function screenColours(d){
+ // skip black bars above/below (and beside) the film
+ let y0=0,y1=H,x0=0,x1=W;const rowL=y=>{let s=0;for(let x=0;x<W;x++)s+=lumOf(d,(y*W+x)*4);return s/W};
+ const colL=x=>{let s=0;for(let y=y0;y<y1;y++)s+=lumOf(d,(y*W+x)*4);return s/(y1-y0)};
+ while(y0<H-2&&rowL(y0)<10)y0++;while(y1>y0+2&&rowL(y1-1)<10)y1--;
+ while(x0<W-2&&colL(x0)<10)x0++;while(x1>x0+2&&colL(x1-1)<10)x1--;
+ if(y1-y0<3||x1-x0<3)return null;   // the whole picture is black
+ const all=boxColour(d,x0,y0,x1,y1),top=Math.round(opt.top),cw=x1-x0,ch=y1-y0;
+ const depth=Math.max(4,Math.round(ch*.45)),half=Math.max(2,Math.round(cw/top));
+ const sd=Math.max(4,Math.round(cw*.2));
+ for(let i=0;i<N;i++){let c;
+  if(i<top){let u=top>1?i/(top-1):0;if(opt.side==="right")u=1-u;const mx=Math.round(x0+u*(cw-1));
+   c=boxColour(d,Math.max(x0,mx-half),y0,Math.min(x1,mx+half+1),Math.min(y1,y0+depth))}
+  else{const side=N-top,v=side>1?(i-top)/(side-1):0,my=Math.round(y0+v*(ch-1)),hy=Math.max(2,Math.round(ch/side));
+   const a=opt.side==="right"?x0:x1-sd;c=boxColour(d,a,Math.max(y0,my-hy),a+sd,Math.min(y1,my+hy+1))}
+  for(let j=0;j<3;j++)fresh[i*3+j]=c[j]*.65+all[j]*.35}
+ return true}
 
 function tick(){
  if(!running)return;
  // music: bass energy relative to its recent level -> 0..1 pulse
- let bass=0,beat=0;
  if(an){an.getByteFrequencyData(freq);const hz=ac.sampleRate/an.fftSize;let s=0,c=0;
   for(let k=Math.max(1,Math.floor(30/hz));k<=Math.ceil(160/hz);k++){s+=freq[k];c++}
-  bass=c?s/c/255:0;bassAvg=bassAvg*.96+bass*.04;bassPeak=Math.max(bassPeak*.995,bass);
-  beat=Math.max(0,(bass-bassAvg*1.05)/Math.max(.05,bassPeak-bassAvg*1.05));
-  pulse=Math.max(beat,pulse*.82)}
- const useScreen=opt.mix!=="music"&&video&&video.videoWidth>0,useMusic=opt.mix!=="screen"&&an;
- let img=null,lum=0;
- if(useScreen){cx.drawImage(video,0,0,64,36);img=cx.getImageData(0,0,64,36).data}
- hueT+=.0015+pulse*.01;
- for(let i=0;i<N;i++){let r=0,g=0,b=0;
-  if(img){const[x0,y0,w,h]=region(i);let n=0;
-   for(let y=y0;y<y0+h;y++)for(let x=x0;x<x0+w;x++){const p=(y*64+x)*4;r+=img[p];g+=img[p+1];b+=img[p+2];n++}
-   r/=n;g/=n;b/=n;
-   // push colours a little more vivid, they look washed out on a wall
-   const m=(r+g+b)/3;r=m+(r-m)*1.5;g=m+(g-m)*1.5;b=m+(b-m)*1.5;lum+=m}
-  out[i*3]=r;out[i*3+1]=g;out[i*3+2]=b}
- const dark=!img||lum/N<8;
- for(let i=0;i<N;i++){let r=out[i*3],g=out[i*3+1],b=out[i*3+2];
-  if(dark&&useMusic){[r,g,b]=hsl((hueT+i/N*.6)%1,1,.5)}       // black screen: music colours
-  let k=1;if(useMusic){const base=dark?.15:.45;k=base+(1-base)*Math.min(1,pulse*opt.bass*1.6)+(1-opt.bass)*.4}
-  k*=opt.lv;
-  for(const[j,v]of[[0,r],[1,g],[2,b]]){const t=Math.max(0,Math.min(255,v*k));
-   frame[i*3+j]=Math.round(frame[i*3+j]*.35+t*.65)}}   // light smoothing so it doesn't flicker
+  const bass=c?s/c/255:0;bassAvg=bassAvg*.95+bass*.05;bassPeak=Math.max(bassPeak*.995,bass);
+  const beat=Math.max(0,(bass-bassAvg*1.05)/Math.max(.05,bassPeak-bassAvg*1.05));
+  pulse=Math.max(beat,pulse*.8)}
+ const useScreen=opt.mix!=="music",useMusic=opt.mix!=="screen"&&an;
+ let ok=null;
+ if(useScreen&&video&&video.videoWidth>0&&!reader)cx.drawImage(video,0,0,W,H);
+ if(useScreen&&(reader?lastFrameAt:video&&video.videoWidth>0))ok=screenColours(cx.getImageData(0,0,W,H).data);
+ hueT+=.002+pulse*.012;
+ const beatK=useMusic?Math.min(1,pulse*opt.bass*1.5):0;
+ for(let i=0;i<N;i++){let h,s,v;
+  if(ok){[h,s,v]=rgb2hsv(fresh[i*3],fresh[i*3+1],fresh[i*3+2]);
+   if(v>.04&&s>.08)lastHue=h;
+   s=Math.min(1,s*1.4);                         // a wall needs more vivid colour than a screen
+   v=.12+.88*Math.pow(v,.55)}                   // lift dark scenes so they still glow
+  else if(useMusic){h=(hueT+i/N*.6)%1;s=1;v=.25}  // black picture: music colours
+  else{h=lastHue;s=.8;v=.06}
+  if(useMusic)v=v*(ok?.75+.25*beatK:.4+.6*beatK)+.3*beatK*(1-v);  // jump with the bass
+  const c=hsv2rgb(h,s,Math.min(1,v*opt.lv));
+  for(let j=0;j<3;j++)frame[i*3+j]=Math.round(frame[i*3+j]*.2+c[j]*.8)}
  for(let i=0;i<N;i++)cells[opt.side==="right"?N-1-i:i].style.background=`rgb(${frame[i*3]},${frame[i*3+1]},${frame[i*3+2]})`;
  if(wsOk&&ws.bufferedAmount===0)ws.send(frame);
- $("st").textContent=(wsOk?"Connected to strip":"Connecting to strip…")+" · "+(img?"screen ✓":"no screen")+" · "+(an?"sound ✓":"no sound");
+ $("st").textContent=(wsOk?"Connected to strip":"Connecting to strip…")+" · "+(ok?"screen ✓":useScreen?"screen dark":"screen off")+" · "+(an?"sound ✓":"no sound");
 }
 
-// A worker keeps the timer running when this window isn't focused.
+// Frames: read every captured frame directly when the browser allows it
+// (keeps working while this window is hidden behind the film), otherwise
+// sample a <video> element on a timer.
+async function readFrames(track){
+ reader=new MediaStreamTrackProcessor({track}).readable.getReader();
+ while(running){const{value:f,done}=await reader.read();if(done||!f)break;
+  try{const bm=await createImageBitmap(f,{resizeWidth:W,resizeHeight:H,resizeQuality:"low"});cx.drawImage(bm,0,0);bm.close();lastFrameAt=performance.now();tick()}
+  catch(e){}finally{f.close()}}}
+// A worker keeps a backup timer running when this window isn't focused.
 const worker=new Worker(URL.createObjectURL(new Blob(["setInterval(()=>postMessage(0),33)"],{type:"text/javascript"})));
-worker.onmessage=tick;worker.postMessage(0);
+worker.onmessage=()=>{if(!reader||performance.now()-lastFrameAt>120)tick()};
 
 async function start(){
  try{stream=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:30,width:640},audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false},systemAudio:"include",selfBrowserSurface:"exclude"})}
  catch(e){$("st").textContent="Sharing was cancelled.";return}
  running=true;$("go").textContent="Stop sync";$("go").classList.add("stop");
- video=document.createElement("video");video.muted=true;video.srcObject=stream;video.play().catch(()=>{});
+ const vt=stream.getVideoTracks()[0];
+ if(window.MediaStreamTrackProcessor)readFrames(vt).catch(()=>{reader=null});
+ else{video=document.createElement("video");video.muted=true;video.srcObject=new MediaStream([vt]);video.play().catch(()=>{})}
  if(stream.getAudioTracks().length){ac=new AudioContext();const src=ac.createMediaStreamSource(new MediaStream(stream.getAudioTracks()));
-  an=ac.createAnalyser();an.fftSize=2048;an.smoothingTimeConstant=.5;src.connect(an);freq=new Uint8Array(an.frequencyBinCount)}
- stream.getVideoTracks()[0].onended=stop;connect()}
-function stop(){running=false;if(stream)stream.getTracks().forEach(t=>t.stop());if(ac)ac.close();an=null;ac=null;video=null;stream=null;
+  an=ac.createAnalyser();an.fftSize=1024;an.smoothingTimeConstant=.3;src.connect(an);freq=new Uint8Array(an.frequencyBinCount)}
+ vt.onended=stop;connect()}
+function stop(){running=false;if(reader){reader.cancel().catch(()=>{});reader=null}lastFrameAt=0;
+ if(stream)stream.getTracks().forEach(t=>t.stop());if(ac)ac.close();an=null;ac=null;video=null;stream=null;
  if(ws){ws.onclose=null;ws.close()}wsOk=false;$("go").textContent="Start sync";$("go").classList.remove("stop");$("st").textContent="Stopped. The strip goes back to its normal mode.";
  cells.forEach(c=>c.style.background="")}
 $("go").onclick=()=>running?stop():start();
