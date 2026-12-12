@@ -9,6 +9,7 @@
 // Hold the BOOT button for 3 s while plugging in to redo setup.
 //
 // Modes: Sky (default), Movie (slow colour scenes, no flashes) and Off.
+// Screen + music sync: open http://sky-strip.local/sync on the computer.
 // Switch from a phone or computer on the same Wi-Fi at http://sky-strip.local,
 // or press the BOOT button once to cycle Sky -> Movie -> Off.
 //
@@ -29,7 +30,9 @@
 #include <WebServer.h>
 #include <ESPmDNS.h>
 #include "sky_logic.h"
-#include "sky_state.h"  // data types live here so Arduino's auto-generated prototypes can see them
+#include "sky_state.h"
+#include "sync_page.h"
+#include <WebSocketsServer.h>  // data types live here so Arduino's auto-generated prototypes can see them
 
 #define LED_PIN 10
 #define NUM_LEDS 60
@@ -38,7 +41,7 @@
 #define MOVIE_CAP 255       // Movie mode can go bright; the power limit below keeps it safe
 #define MAX_STRIP_MA 1000   // whole-strip current budget (a USB port gives 1-2 A)
 #define MAX_PLANES 24
-#define FW_VERSION "1.1.1"
+#define FW_VERSION "1.2.0"
 // ESP32-C3 SuperMini boards have a badly matched antenna: at full power their
 // access point often doesn't appear and connections fail. 8.5 dBm is the
 // widely used fix and still covers a room.
@@ -49,6 +52,17 @@ using namespace sky;
 Adafruit_NeoPixel strip(NUM_LEDS, LED_PIN, NEO_GRB + NEO_KHZ800);
 Preferences prefs;
 WebServer server(80);
+WebSocketsServer live(81);  // screen + music sync: the /sync page streams 60 RGB triples here
+
+// Latest frame from the sync page; shown instead of the normal mode while fresh.
+uint8_t liveFrame[NUM_LEDS * 3];
+volatile unsigned long liveAt = 0;
+#define LIVE_TIMEOUT_MS 1500
+bool liveActive() { return liveAt && millis() - liveAt < LIVE_TIMEOUT_MS; }
+
+void onLive(uint8_t, WStype_t type, uint8_t* data, size_t len) {
+  if (type == WStype_BIN && len == sizeof(liveFrame)) { memcpy(liveFrame, data, len); liveAt = millis(); }
+}
 
 // ---------------------------------------------------------------- modes
 enum Mode : uint8_t { MODE_SKY = 0, MODE_MOVIE = 1, MODE_OFF = 2 };
@@ -269,6 +283,7 @@ p{font-size:13px;color:#6E6E73;margin:18px 0 0}</style></head><body><main><h1>Sk
 <button data-s="rainbow"><i style="background:linear-gradient(90deg,red,#ff0,lime,cyan,blue,#f0f)"></i><span>Rainbow</span></button>
 </div>
 <label for="lv">Movie brightness</label><input id="lv" type="range" min="5" max="100">
+<p><a href="/sync" style="color:#111">Sync with your screen + music →</a></p>
 <p id="ip"></p>
 <p>Sky: planes, lightning and the ISS. Movie: slow-moving colours, no flashes. Tapping a colour switches to Movie. The BOOT button on the board also cycles the modes.</p>
 </main><script>
@@ -294,6 +309,7 @@ void sendStatus() {
 void startControlPage() {
   server.on("/", HTTP_GET, []() { server.send_P(200, "text/html", PAGE); });
   server.on("/status", HTTP_GET, sendStatus);
+  server.on("/sync", HTTP_GET, []() { server.send_P(200, "text/html", SYNC_PAGE); });
   server.on("/favicon.ico", HTTP_GET, []() { server.send(204); });  // browsers ask for it; answer instantly
   server.on("/set", HTTP_POST, []() {
     if (server.hasArg("mode")) {
@@ -309,6 +325,8 @@ void startControlPage() {
     sendStatus();
   });
   server.begin();
+  live.begin();
+  live.onEvent(onLive);
   if (MDNS.begin("sky-strip")) MDNS.addService("http", "tcp", 80);
 }
 
@@ -395,6 +413,7 @@ RGB leds[NUM_LEDS];
 
 void loop() {
   server.handleClient();
+  live.loop();
   checkButton();
   double now = nowUnix();
   for (auto& l : leds) l = {0, 0, 0};
@@ -455,9 +474,17 @@ void loop() {
     out[i * 3 + 1] = (uint8_t)(toByte(leds[i].g, BRIGHTNESS_CAP) * ks + toByte(m.g, movieCap) * km + 0.5f);
     out[i * 3 + 2] = (uint8_t)(toByte(leds[i].b, BRIGHTNESS_CAP) * ks + toByte(m.b, movieCap) * km + 0.5f);
   }
+  // screen + music sync: cross-fade to the streamed frame while it keeps arriving
+  static float liveMix = 0;
+  liveMix += ((liveActive() ? 1.0f : 0.0f) - liveMix) * 0.15f;
+  if (liveMix > 0.003f) {
+    float cap = MOVIE_CAP * movieLevel / 100.0f;
+    for (int i = 0; i < NUM_LEDS * 3; i++)
+      out[i] = (uint8_t)(out[i] * (1 - liveMix) + toByte(liveFrame[i], cap) * liveMix + 0.5f);
+  }
   float ps = powerScale(out, NUM_LEDS * 3, MAX_STRIP_MA);
   for (int i = 0; i < NUM_LEDS; i++)
     strip.setPixelColor(i, out[i * 3] * ps, out[i * 3 + 1] * ps, out[i * 3 + 2] * ps);
   strip.show();
-  delay(20);
+  delay(12);  // ~60 fps, keeps screen sync responsive
 }
