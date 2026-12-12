@@ -44,7 +44,7 @@
 #define MOVIE_CAP 255       // Movie mode can go bright; the power limit below keeps it safe
 #define MAX_STRIP_MA 1000   // whole-strip current budget (a USB port gives 1-2 A)
 #define MAX_PLANES 24
-#define FW_VERSION "1.3.0"
+#define FW_VERSION "1.3.1"
 // ESP32-C3 SuperMini boards have a badly matched antenna: at full power their
 // access point often doesn't appear and connections fail. 8.5 dBm is the
 // widely used fix and still covers a room.
@@ -540,11 +540,12 @@ void loop() {
   }
   // screen + music sync: cross-fade to the streamed frame while it keeps arriving
   static float liveMix = 0;
-  liveMix += ((liveActive() ? 1.0f : 0.0f) - liveMix) * 0.15f;
+  liveMix += ((liveActive() ? 1.0f : 0.0f) - liveMix) * 0.3f;
   if (liveMix > 0.003f) {
-    float cap = MOVIE_CAP * movieLevel / 100.0f;
+    // The sync page already shapes brightness for the eye, so frames are shown
+    // as sent (no gamma), at full range; its own slider sets the brightness.
     for (int i = 0; i < NUM_LEDS * 3; i++)
-      out[i] = (uint8_t)(out[i] * (1 - liveMix) + toByte(liveFrame[i], cap) * liveMix + 0.5f);
+      out[i] = (uint8_t)(out[i] * (1 - liveMix) + liveFrame[i] * (MOVIE_CAP / 255.0f) * liveMix + 0.5f);
   }
   // pause: a breathing light takes over the whole strip, then a short warm
   // "well done" glow when it finishes
