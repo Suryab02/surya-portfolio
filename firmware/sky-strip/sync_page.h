@@ -57,7 +57,9 @@ if(!window.isSecureContext||!navigator.mediaDevices||!navigator.mediaDevices.get
 
 // ---- connection to the board
 let ws=null,wsOk=false;
-function connect(){ws=new WebSocket("ws://"+location.hostname+":81/");ws.binaryType="arraybuffer";
+let key="";
+function connect(){if(!key){fetch("/status").then(r=>r.json()).then(s=>{key=s.key||"-";connect()}).catch(()=>setTimeout(connect,1000));return}
+ws=new WebSocket("ws://"+location.hostname+":81/?k="+key);ws.binaryType="arraybuffer";
  ws.onopen=()=>{wsOk=true};ws.onclose=()=>{wsOk=false;if(running)setTimeout(connect,1000)};ws.onerror=()=>{}}
 
 // ---- picture: overall colour of the moving part of the screen (the film)

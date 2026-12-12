@@ -31,7 +31,10 @@
 #include <time.h>
 #include <WebServer.h>
 #include <ESPmDNS.h>
-#include <HTTPUpdate.h>
+#include <Update.h>
+#include "mbedtls/pk.h"
+#include "mbedtls/sha256.h"
+#include "mbedtls/base64.h"
 #include "sky_logic.h"
 #include "sky_state.h"
 #include "sync_page.h"
@@ -45,12 +48,19 @@
 #define MOVIE_CAP 255       // Movie mode can go bright; the power limit below keeps it safe
 #define MAX_STRIP_MA 1000   // whole-strip current budget (a USB port gives 1-2 A)
 #define MAX_PLANES 24
-#define FW_VERSION "1.5.1"
+#define FW_VERSION "1.6.0"
 // Updates over Wi-Fi: the board compares its version with the one the site
 // publishes and installs the new app image itself (Wi-Fi and settings kept).
 #define UPDATE_MANIFEST "https://surya-portfolio-mu.vercel.app/sky-strip/manifest.json"
 #define UPDATE_BIN "https://surya-portfolio-mu.vercel.app/sky-strip/firmware.bin"
 #define UPDATE_EVERY_MS (6UL * 3600UL * 1000UL)
+// Every update image is signed in CI with a private key kept as a GitHub
+// secret; the board refuses any image whose signature doesn't match this
+// public key, so a spoofed or tampered download can never be installed.
+const char UPDATE_PUBKEY[] = R"KEY(-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE1Bt9smca8M9pD6Tjrx7ogwMN9nLU
+3l56BiFPeuV0sif11FloXpz89L2nzqiTp0nj0BleQr6LqpM7H/TB2aUQWg==
+-----END PUBLIC KEY-----)KEY";
 // ESP32-C3 SuperMini boards have a badly matched antenna: at full power their
 // access point often doesn't appear and connections fail. 8.5 dBm is the
 // widely used fix and still covers a room.
@@ -120,8 +130,20 @@ void sendPauseStatus() {
   server.send(200, "application/json", j);
 }
 
-void onLive(uint8_t, WStype_t type, uint8_t* data, size_t len) {
-  if (type == WStype_BIN && len == sizeof(liveFrame)) { memcpy(liveFrame, data, len); liveAt = millis(); }
+// Only sync pages that know this boot's key (shown to logged-in pages) may
+// drive the strip.
+extern char liveKey[17];
+uint32_t liveAuthed = 0;  // bit per WebSocket client
+void onLive(uint8_t num, WStype_t type, uint8_t* data, size_t len) {
+  if (type == WStype_CONNECTED) {
+    String url((const char*)data, len);
+    if (num < 32 && liveKey[0] && url.indexOf(String("k=") + liveKey) >= 0) liveAuthed |= 1UL << num;
+    else live.disconnect(num);
+  } else if (type == WStype_DISCONNECTED) {
+    if (num < 32) liveAuthed &= ~(1UL << num);
+  } else if (type == WStype_BIN && num < 32 && (liveAuthed >> num & 1) && len == sizeof(liveFrame)) {
+    memcpy(liveFrame, data, len); liveAt = millis();
+  }
 }
 
 // ---------------------------------------------------------------- modes
@@ -174,6 +196,15 @@ enum UpdState : uint8_t { UPD_IDLE, UPD_CHECKING, UPD_INSTALLING, UPD_FAILED };
 volatile uint8_t updState = UPD_IDLE;
 volatile bool updateRequested = false;
 char latestVersion[16] = "";
+char latestSig[160] = "";      // base64 DER ECDSA signature of firmware.bin
+uint32_t latestSize = 0;
+
+// ---------------------------------------------------------------- access control
+// Optional password for the control pages (HTTP Basic auth, user "sky"), a
+// per-boot key for the sync WebSocket, and a custom header on every change so
+// other websites open in the browser can't send commands to the strip.
+char password[33] = "";
+char liveKey[17] = "";
 
 double nowUnix() { struct timeval tv; gettimeofday(&tv, nullptr); return tv.tv_sec + tv.tv_usec / 1e6; }
 
@@ -295,26 +326,56 @@ bool checkForUpdate() {
   updState = UPD_CHECKING;
   JsonDocument doc;
   bool ok = getJson(UPDATE_MANIFEST, doc, nullptr);
-  if (ok) strlcpy(latestVersion, doc["version"] | "", sizeof latestVersion);
+  if (ok) {
+    strlcpy(latestVersion, doc["version"] | "", sizeof latestVersion);
+    strlcpy(latestSig, doc["sig"] | "", sizeof latestSig);
+    latestSize = doc["size"] | 0;
+  }
   updState = UPD_IDLE;
   return ok;
 }
 bool updateAvailable() { return latestVersion[0] && strcmp(latestVersion, FW_VERSION) != 0; }
 
-// Download and install the new app image; the board restarts on success.
+// Check a SHA-256 hash against the published signature.
+bool signatureOk(const uint8_t hash[32]) {
+  uint8_t sig[128]; size_t sigLen = 0;
+  if (mbedtls_base64_decode(sig, sizeof sig, &sigLen, (const uint8_t*)latestSig, strlen(latestSig)) != 0) return false;
+  mbedtls_pk_context pk; mbedtls_pk_init(&pk);
+  bool ok = mbedtls_pk_parse_public_key(&pk, (const uint8_t*)UPDATE_PUBKEY, sizeof(UPDATE_PUBKEY)) == 0 &&
+            mbedtls_pk_verify(&pk, MBEDTLS_MD_SHA256, hash, 32, sig, sigLen) == 0;
+  mbedtls_pk_free(&pk);
+  return ok;
+}
+
+// Download the new app image into the spare slot while hashing it, and only
+// switch to it if its signature checks out. The board restarts on success.
 void installUpdate() {
   updState = UPD_INSTALLING;
   Serial.printf("[update] %s -> %s\n", FW_VERSION, latestVersion);
-  WiFiClientSecure client;
-  client.setInsecure();
-  client.setTimeout(30);
-  httpUpdate.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-  httpUpdate.rebootOnUpdate(true);
-  t_httpUpdate_return r = httpUpdate.update(client, UPDATE_BIN);
-  if (r != HTTP_UPDATE_OK) {
-    Serial.printf("[update] failed: %s\n", httpUpdate.getLastErrorString().c_str());
-    updState = UPD_FAILED;
+  bool ok = false;
+  if (latestSig[0] && latestSize > 100000) {
+    WiFiClientSecure client; client.setInsecure();  // authenticity comes from the signature, not the connection
+    HTTPClient http; http.setTimeout(30000); http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+    if (http.begin(client, UPDATE_BIN) && http.GET() == 200 && (uint32_t)http.getSize() == latestSize &&
+        Update.begin(latestSize)) {
+      mbedtls_sha256_context sha; mbedtls_sha256_init(&sha); mbedtls_sha256_starts(&sha, 0);
+      WiFiClient* in = http.getStreamPtr();
+      static uint8_t buf[2048]; uint32_t got = 0; unsigned long last = millis();
+      while (got < latestSize && millis() - last < 20000) {
+        size_t n = in->readBytes(buf, min<uint32_t>(sizeof buf, latestSize - got));
+        if (!n) { delay(5); continue; }
+        mbedtls_sha256_update(&sha, buf, n);
+        if (Update.write(buf, n) != n) break;
+        got += n; last = millis();
+      }
+      uint8_t hash[32]; mbedtls_sha256_finish(&sha, hash); mbedtls_sha256_free(&sha);
+      if (got == latestSize && signatureOk(hash)) ok = Update.end(true);
+      else { Serial.println("[update] rejected: incomplete or signature mismatch"); Update.abort(); }
+    }
+    http.end();
   }
+  if (ok) { Serial.println("[update] verified, restarting"); delay(300); ESP.restart(); }
+  updState = UPD_FAILED;
 }
 
 bool pauseRunning();
@@ -390,6 +451,10 @@ p{font-size:13px;color:#6E6E73;margin:18px 0 0}</style></head><body><main><h1>Sk
 <p><a href="/sync" style="color:#111">Movie &amp; music sync →</a></p>
 <p id="ip"></p>
 <p id="ver"></p>
+<div style="border:1px solid #FF4F00;padding:12px 14px;margin-top:18px;font-size:14px"><span id="pw"></span>
+<form id="pwf" style="margin-top:10px;display:none;gap:8px"><input id="pwn" type="password" minlength="6" maxlength="32" placeholder="New password (6+ characters)" autocomplete="new-password" style="flex:1;font:inherit;padding:8px;border:1px solid #111">
+<button style="font:inherit;border:1px solid #111;background:#111;color:#fff;padding:8px 12px">Save</button></form>
+<span id="pwm" style="display:block;font-size:12px;color:#6E6E73;margin-top:6px"></span></div>
 <p>Sky: planes, lightning and the ISS. Movie: slow-moving colours, no flashes. Tapping a colour switches to Movie. The BOOT button on the board also cycles the modes.</p>
 </main><script>
 const b=[...document.querySelectorAll("[data-m]")],sc=[...document.querySelectorAll("[data-s]")],lv=document.getElementById("lv");
@@ -399,11 +464,21 @@ v.innerHTML=s.update==="installing"?"<b>Updating… keep it plugged in (1 min)</
  s.latest&&s.latest!==s.version?'Version '+s.version+' · <button id="up" style="font:inherit;border:1px solid #111;background:#111;color:#fff;padding:6px 10px">Update to '+s.latest+'</button>':
  "Version "+s.version+(s.update==="failed"?" · last update failed, try again":" · up to date")+' · <a href="#" id="chk" style="color:#6E6E73">check now</a>';
 const up=document.getElementById("up"),chk=document.getElementById("chk");
-if(up)up.onclick=()=>fetch("/update",{method:"POST"}).then(()=>setTimeout(poll,1500));
-if(chk)chk.onclick=e=>{e.preventDefault();fetch("/update",{method:"POST"}).then(()=>setTimeout(poll,1500))};
+if(up)up.onclick=()=>fetch("/update",H).then(()=>setTimeout(poll,1500));
+if(chk)chk.onclick=e=>{e.preventDefault();fetch("/update",H).then(()=>setTimeout(poll,1500))};
+const pw=document.getElementById("pw");
+pw.innerHTML=s.locked?'Locked with a password ✓ · <a href="#" id="pwc" style="color:#6E6E73">change</a>':
+ '<b>Set a password</b> so only you can control this strip and see your pause history.';
+document.getElementById("pwf").style.display=s.locked?"none":"flex";
+const pwc=document.getElementById("pwc");if(pwc)pwc.onclick=e=>{e.preventDefault();document.getElementById("pwf").style.display="flex"};
 if(s.update==="installing"||s.update==="checking")setTimeout(poll,3000);
 if(s.ip)document.getElementById("ip").innerHTML='Faster link: <a href="http://'+s.ip+'/">http://'+s.ip+'/</a> (bookmark it)'};
-const send=q=>fetch("/set?"+q,{method:"POST"}).then(r=>r.json()).then(show);
+const H={method:"POST",headers:{"X-Sky":"1"}};
+const send=q=>fetch("/set?"+q,H).then(r=>r.json()).then(show);
+document.getElementById("pwf").onsubmit=e=>{e.preventDefault();const v=document.getElementById("pwn").value;
+ fetch("/password?new="+encodeURIComponent(v),H).then(r=>r.ok?r.json():r.text().then(t=>{throw t})).then(s=>{
+  document.getElementById("pwm").textContent="Saved. Your browser will ask for it: user name sky, and this password. Forgot it? Hold BOOT for 3 s while plugging in, then redo setup.";show(s)})
+ .catch(t=>document.getElementById("pwm").textContent=typeof t==="string"?t:"Couldn't save")};
 const poll=()=>fetch("/status").then(r=>r.json()).then(show).catch(()=>setTimeout(poll,3000));
 poll();
 b.forEach(x=>x.onclick=()=>send("mode="+x.dataset.m));
@@ -415,25 +490,52 @@ lv.oninput=pushLv;
 
 void sendStatus() {
   static const char* UPD[] = {"idle", "checking", "installing", "failed"};
-  char json[224];
+  char json[288];
   snprintf(json, sizeof json,
-           "{\"mode\":\"%s\",\"movie\":%u,\"scene\":\"%s\",\"version\":\"%s\",\"ip\":\"%s\",\"latest\":\"%s\",\"update\":\"%s\"}",
+           "{\"mode\":\"%s\",\"movie\":%u,\"scene\":\"%s\",\"version\":\"%s\",\"ip\":\"%s\",\"latest\":\"%s\",\"update\":\"%s\",\"locked\":%s,\"key\":\"%s\"}",
            MODE_NAMES[mode], movieLevel, SCENE_NAMES[movieSceneId], FW_VERSION, WiFi.localIP().toString().c_str(),
-           latestVersion, UPD[updState]);
+           latestVersion, UPD[updState], password[0] ? "true" : "false", liveKey);
   server.send(200, "application/json", json);
 }
 
+bool allowed() {  // password check for every page and request
+  if (!password[0] || server.authenticate("sky", password)) return true;
+  server.requestAuthentication(BASIC_AUTH, "Sky Strip", "Wrong password");
+  return false;
+}
+bool allowedChange() {  // changes must also come from our own pages
+  if (!allowed()) return false;
+  if (!server.hasHeader("X-Sky")) { server.send(403, "text/plain", "Forbidden"); return false; }
+  return true;
+}
+void loadPassword() {
+  prefs.begin("skystrip", true); prefs.getString("pw", password, sizeof password); prefs.end();
+  snprintf(liveKey, sizeof liveKey, "%08lx%08lx", (unsigned long)esp_random(), (unsigned long)esp_random());
+}
+
 void startControlPage() {
-  server.on("/", HTTP_GET, []() { server.send_P(200, "text/html", PAGE); });
-  server.on("/status", HTTP_GET, sendStatus);
-  server.on("/update", HTTP_POST, []() { updateRequested = true; sendStatus(); });
-  server.on("/pause", HTTP_GET, []() { server.send_P(200, "text/html", PAUSE_PAGE); });
-  server.on("/pause/status", HTTP_GET, sendPauseStatus);
-  server.on("/pause/start", HTTP_POST, []() { startPause(); sendPauseStatus(); });
-  server.on("/pause/stop", HTTP_POST, []() { endPause(); sendPauseStatus(); });
-  server.on("/sync", HTTP_GET, []() { server.send_P(200, "text/html", SYNC_PAGE); });
+  const char* hdrs[] = {"X-Sky", "Authorization"};
+  server.collectHeaders(hdrs, 2);
+  server.on("/", HTTP_GET, []() { if (allowed()) server.send_P(200, "text/html", PAGE); });
+  server.on("/status", HTTP_GET, []() { if (allowed()) sendStatus(); });
+  server.on("/update", HTTP_POST, []() { if (allowedChange()) { updateRequested = true; sendStatus(); } });
+  server.on("/password", HTTP_POST, []() {
+    if (!allowedChange()) return;
+    String pw = server.arg("new");
+    if (pw.length() < 6 || pw.length() > 32) { server.send(400, "text/plain", "Use 6 to 32 characters"); return; }
+    strlcpy(password, pw.c_str(), sizeof password);
+    prefs.begin("skystrip", false); prefs.putString("pw", password); prefs.end();
+    sendStatus();
+  });
+  server.on("/pause", HTTP_GET, []() { if (allowed()) server.send_P(200, "text/html", PAUSE_PAGE); });
+  server.on("/pause/status", HTTP_GET, []() { if (allowed()) sendPauseStatus(); });
+  server.on("/pause/start", HTTP_POST, []() { if (allowedChange()) { startPause(); sendPauseStatus(); } });
+  server.on("/pause/stop", HTTP_POST, []() { if (allowedChange()) { endPause(); sendPauseStatus(); } });
+  server.on("/sync", HTTP_GET, []() { if (allowed()) server.send_P(200, "text/html", SYNC_PAGE); });
   server.on("/favicon.ico", HTTP_GET, []() { server.send(204); });  // browsers ask for it; answer instantly
+  server.onNotFound([]() { server.send(404, "text/plain", "Not found"); });
   server.on("/set", HTTP_POST, []() {
+    if (!allowedChange()) return;
     if (server.hasArg("mode")) {
       String m = server.arg("mode");
       for (uint8_t i = 0; i < 3; i++) if (m == MODE_NAMES[i]) mode = i;
@@ -492,8 +594,17 @@ void runSetupPortal(bool force) {
   bool saved = false;
   wm.setSaveParamsCallback([&]() { saved = true; });
   wm.setSaveConfigCallback([&]() { saved = true; });
-  showStatus(0, 0, 40);  // blue = waiting for setup
+  // With Wi-Fi already saved, never open the setup network on its own (e.g.
+  // while the router restarts): a neighbour could join it and take the strip
+  // over. Keep retrying instead; hold BOOT at power-on to really redo setup.
+  bool savedWifi = wm.getWiFiIsSaved();
+  if (!force && savedWifi) wm.setEnableConfigPortal(false);
+  showStatus(0, 0, 40);  // blue = waiting for setup / connecting
   bool ok = force ? wm.startConfigPortal("Sky-Strip-Setup") : wm.autoConnect("Sky-Strip-Setup");
+  if (!ok && !force && savedWifi) {
+    Serial.println("[wifi] saved network not reachable, retrying in 20 s");
+    showStatus(30, 10, 0); delay(20000); ESP.restart();
+  }
   if (saved || force) {
     cfg.lat = atof(pLat.getValue()); cfg.lon = atof(pLon.getValue());
     cfg.radiusKm = constrain(atof(pRad.getValue()), 2.0, 100.0);
@@ -512,6 +623,7 @@ void setup() {
   lock = xSemaphoreCreateMutex();
   loadSettings();
   loadPauseLog();
+  loadPassword();
 
   // Hold BOOT for 3 s at power-on to redo setup.
   bool reset = false;
@@ -522,6 +634,7 @@ void setup() {
   }
   WiFi.mode(WIFI_STA);
   WiFi.setTxPower(WIFI_TX_POWER);
+  if (reset) { prefs.begin("skystrip", false); prefs.remove("pw"); prefs.end(); password[0] = 0; }  // forgot it? redo setup
   runSetupPortal(reset);
   WiFi.setTxPower(WIFI_TX_POWER);
   Serial.printf("[wifi] connected, IP %s\n", WiFi.localIP().toString().c_str());

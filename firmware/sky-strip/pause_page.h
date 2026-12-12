@@ -57,7 +57,7 @@ function tick(){if(!st)return;
   $("cue").textContent=c<4?"Breathe in":"Breathe out";$("left").textContent=fmt(left)+" left"}
  else{$("go").style.transform="";$("cue").textContent="";$("left").textContent=""}}
 const load=()=>fetch("/pause/status").then(r=>r.json()).then(show).catch(()=>{$("left").textContent="Can't reach the strip"});
-$("go").onclick=()=>{if(!st||!st.active)fetch("/pause/start",{method:"POST"}).then(r=>r.json()).then(show)};
-$("stop").onclick=()=>fetch("/pause/stop",{method:"POST"}).then(r=>r.json()).then(show);
+$("go").onclick=()=>{if(!st||!st.active)fetch("/pause/start",{method:"POST",headers:{"X-Sky":"1"}}).then(r=>r.json()).then(show)};
+$("stop").onclick=()=>fetch("/pause/stop",{method:"POST",headers:{"X-Sky":"1"}}).then(r=>r.json()).then(show);
 load();setInterval(tick,250);setInterval(load,15000);
 </script></body></html>)HTML";
