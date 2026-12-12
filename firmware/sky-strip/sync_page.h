@@ -68,7 +68,7 @@ function connect(){ws=new WebSocket("ws://"+location.hostname+":81/");ws.binaryT
 let stream=null,running=false,video=null,ac=null,an=null,freq=null,reader=null,lastFrameAt=0;
 const W=64,H=36,cv=document.createElement("canvas");cv.width=W;cv.height=H;const cx=cv.getContext("2d",{willReadFrequently:true});
 const frame=new Uint8Array(N*3),fresh=new Float32Array(N*3);
-let bassAvg=0,bassPeak=1e-6,pulse=0,hueT=0,lastHue=0;
+let pulse=0,hueT=0,lastHue=0,prevSpec=null,fluxHist=[],lastBeat=0,lvl=0,lvlMin=1,lvlMax=0,startedAt=0;
 
 const lumOf=(d,p)=>d[p]*.3+d[p+1]*.59+d[p+2]*.11;
 function rgb2hsv(r,g,b){const mx=Math.max(r,g,b),mn=Math.min(r,g,b),d=mx-mn;let h=0;
@@ -86,8 +86,8 @@ function screenColours(d){
  // skip black bars above/below (and beside) the film
  let y0=0,y1=H,x0=0,x1=W;const rowL=y=>{let s=0;for(let x=0;x<W;x++)s+=lumOf(d,(y*W+x)*4);return s/W};
  const colL=x=>{let s=0;for(let y=y0;y<y1;y++)s+=lumOf(d,(y*W+x)*4);return s/(y1-y0)};
- while(y0<H-2&&rowL(y0)<10)y0++;while(y1>y0+2&&rowL(y1-1)<10)y1--;
- while(x0<W-2&&colL(x0)<10)x0++;while(x1>x0+2&&colL(x1-1)<10)x1--;
+ while(y0<H-2&&rowL(y0)<20)y0++;while(y1>y0+2&&rowL(y1-1)<20)y1--;
+ while(x0<W-2&&colL(x0)<20)x0++;while(x1>x0+2&&colL(x1-1)<20)x1--;
  if(y1-y0<3||x1-x0<3)return null;   // the whole picture is black
  const all=boxColour(d,x0,y0,x1,y1),top=Math.round(opt.top),cw=x1-x0,ch=y1-y0;
  const depth=Math.max(4,Math.round(ch*.45)),half=Math.max(2,Math.round(cw/top));
@@ -102,31 +102,39 @@ function screenColours(d){
 
 function tick(){
  if(!running)return;
- // music: bass energy relative to its recent level -> 0..1 pulse
- if(an){an.getByteFrequencyData(freq);const hz=ac.sampleRate/an.fftSize;let s=0,c=0;
-  for(let k=Math.max(1,Math.floor(30/hz));k<=Math.ceil(160/hz);k++){s+=freq[k];c++}
-  const bass=c?s/c/255:0;bassAvg=bassAvg*.95+bass*.05;bassPeak=Math.max(bassPeak*.995,bass);
-  const beat=Math.max(0,(bass-bassAvg*1.05)/Math.max(.05,bassPeak-bassAvg*1.05));
-  pulse=Math.max(beat,pulse*.8)}
+ // music: detect beats as sudden rises in the bass (spectral flux) compared
+ // with the last ~1.5 s, so it works for quiet songs and loud trailers alike
+ if(an){an.getByteFrequencyData(freq);const hz=ac.sampleRate/an.fftSize,lo=Math.max(1,Math.floor(30/hz)),hi=Math.ceil(220/hz);
+  if(!prevSpec)prevSpec=new Uint8Array(freq.length);
+  let flux=0,e=0;for(let k=lo;k<=hi;k++){const d=freq[k]-prevSpec[k];if(d>0)flux+=d;e+=freq[k]}
+  prevSpec.set(freq);
+  fluxHist.push(flux);if(fluxHist.length>45)fluxHist.shift();
+  const m=fluxHist.reduce((a,b)=>a+b,0)/fluxHist.length,sd=Math.sqrt(fluxHist.reduce((a,b)=>a+(b-m)*(b-m),0)/fluxHist.length);
+  const now=performance.now();
+  if(flux>m+1.3*sd+3&&now-lastBeat>170){pulse=1;lastBeat=now;hueT+=.07}else pulse*=.8;
+  // overall bass loudness, scaled to its recent range: the strip also swells with it
+  lvl=lvl*.7+(e/((hi-lo+1)*255))*.3;lvlMin=Math.min(lvlMin+.0015,lvl);lvlMax=Math.max(lvlMax-.0015,lvl)}
  const useScreen=opt.mix!=="music",useMusic=opt.mix!=="screen"&&an;
  let ok=null;
  if(useScreen&&video&&video.videoWidth>0&&!reader)cx.drawImage(video,0,0,W,H);
  if(useScreen&&(reader?lastFrameAt:video&&video.videoWidth>0))ok=screenColours(cx.getImageData(0,0,W,H).data);
- hueT+=.002+pulse*.012;
- const beatK=useMusic?Math.min(1,pulse*opt.bass*1.5):0;
+ hueT+=.002;
+ const swell=lvlMax-lvlMin>.04?(lvl-lvlMin)/(lvlMax-lvlMin):0;
+ const beatK=useMusic?Math.max(pulse,.3*swell):0,depth=.9*opt.bass;   // how far the light dips between beats
  for(let i=0;i<N;i++){let h,s,v;
   if(ok){[h,s,v]=rgb2hsv(fresh[i*3],fresh[i*3+1],fresh[i*3+2]);
    if(v>.04&&s>.08)lastHue=h;
    s=Math.min(1,s*1.4);                         // a wall needs more vivid colour than a screen
    v=.12+.88*Math.pow(v,.55)}                   // lift dark scenes so they still glow
-  else if(useMusic){h=(hueT+i/N*.6)%1;s=1;v=.25}  // black picture: music colours
-  else{h=lastHue;s=.8;v=.06}
-  if(useMusic)v=v*(ok?.75+.25*beatK:.4+.6*beatK)+.3*beatK*(1-v);  // jump with the bass
+  else if(opt.mix==="music"&&an){h=(hueT+i/N*.5)%1;s=1;v=1}  // music only: colours that move on every beat
+  else{h=lastHue;s=.85;v=ok===null&&useMusic?.55:.08}          // dark picture: keep the last scene colour
+  if(useMusic)v*=1-depth+depth*beatK;                          // dim between beats, full on the beat
   const c=hsv2rgb(h,s,Math.min(1,v*opt.lv));
   for(let j=0;j<3;j++)frame[i*3+j]=Math.round(frame[i*3+j]*.2+c[j]*.8)}
  for(let i=0;i<N;i++)cells[opt.side==="right"?N-1-i:i].style.background=`rgb(${frame[i*3]},${frame[i*3+1]},${frame[i*3+2]})`;
  if(wsOk&&ws.bufferedAmount===0)ws.send(frame);
- $("st").textContent=(wsOk?"Connected to strip":"Connecting to strip…")+" · "+(ok?"screen ✓":useScreen?"screen dark":"screen off")+" · "+(an?"sound ✓":"no sound");
+ const pic=!useScreen?"screen off":ok?"screen ✓":(reader?lastFrameAt:video&&video.videoWidth)?"screen dark":"no picture yet";
+ $("st").textContent=(wsOk?"Connected to strip":"Connecting to strip…")+" · "+pic+" · "+(an?(pulse>.6?"sound ✓ ●":"sound ✓"):"no sound: tick “Also share audio”");
 }
 
 // Frames: read every captured frame directly when the browser allows it
@@ -146,10 +154,14 @@ async function start(){
  catch(e){$("st").textContent="Sharing was cancelled.";return}
  running=true;$("go").textContent="Stop sync";$("go").classList.add("stop");
  const vt=stream.getVideoTracks()[0];
- if(window.MediaStreamTrackProcessor)readFrames(vt).catch(()=>{reader=null});
- else{video=document.createElement("video");video.muted=true;video.srcObject=new MediaStream([vt]);video.play().catch(()=>{})}
+ const useVideo=()=>{if(reader){reader.cancel().catch(()=>{});reader=null}
+  video=document.createElement("video");video.muted=true;video.srcObject=new MediaStream([vt]);video.play().catch(()=>{})};
+ startedAt=performance.now();
+ if(window.MediaStreamTrackProcessor){readFrames(vt.clone()).catch(useVideo);
+  setTimeout(()=>{if(running&&!lastFrameAt)useVideo()},1500)}   // no frames this way: fall back
+ else useVideo();
  if(stream.getAudioTracks().length){ac=new AudioContext();const src=ac.createMediaStreamSource(new MediaStream(stream.getAudioTracks()));
-  an=ac.createAnalyser();an.fftSize=1024;an.smoothingTimeConstant=.3;src.connect(an);freq=new Uint8Array(an.frequencyBinCount)}
+  an=ac.createAnalyser();an.fftSize=2048;an.smoothingTimeConstant=.2;src.connect(an);freq=new Uint8Array(an.frequencyBinCount)}
  vt.onended=stop;connect()}
 function stop(){running=false;if(reader){reader.cancel().catch(()=>{});reader=null}lastFrameAt=0;
  if(stream)stream.getTracks().forEach(t=>t.stop());if(ac)ac.close();an=null;ac=null;video=null;stream=null;
