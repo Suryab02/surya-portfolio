@@ -38,7 +38,7 @@
 #define MOVIE_CAP 255       // Movie mode can go bright; the power limit below keeps it safe
 #define MAX_STRIP_MA 1000   // whole-strip current budget (a USB port gives 1-2 A)
 #define MAX_PLANES 24
-#define FW_VERSION "1.1.0"
+#define FW_VERSION "1.1.1"
 // ESP32-C3 SuperMini boards have a badly matched antenna: at full power their
 // access point often doesn't appear and connections fail. 8.5 dBm is the
 // widely used fix and still covers a room.
@@ -269,27 +269,32 @@ p{font-size:13px;color:#6E6E73;margin:18px 0 0}</style></head><body><main><h1>Sk
 <button data-s="rainbow"><i style="background:linear-gradient(90deg,red,#ff0,lime,cyan,blue,#f0f)"></i><span>Rainbow</span></button>
 </div>
 <label for="lv">Movie brightness</label><input id="lv" type="range" min="5" max="100">
+<p id="ip"></p>
 <p>Sky: planes, lightning and the ISS. Movie: slow-moving colours, no flashes. Tapping a colour switches to Movie. The BOOT button on the board also cycles the modes.</p>
 </main><script>
 const b=[...document.querySelectorAll("[data-m]")],sc=[...document.querySelectorAll("[data-s]")],lv=document.getElementById("lv");
-const show=s=>{b.forEach(x=>x.classList.toggle("on",x.dataset.m===s.mode));sc.forEach(x=>x.classList.toggle("on",x.dataset.s===s.scene));lv.value=s.movie};
+const show=s=>{b.forEach(x=>x.classList.toggle("on",x.dataset.m===s.mode));sc.forEach(x=>x.classList.toggle("on",x.dataset.s===s.scene));lv.value=s.movie;
+if(s.ip)document.getElementById("ip").innerHTML='Faster link: <a href="http://'+s.ip+'/">http://'+s.ip+'/</a> (bookmark it)'};
 const send=q=>fetch("/set?"+q,{method:"POST"}).then(r=>r.json()).then(show);
 fetch("/status").then(r=>r.json()).then(show);
 b.forEach(x=>x.onclick=()=>send("mode="+x.dataset.m));
 sc.forEach(x=>x.onclick=()=>send("mode=movie&scene="+x.dataset.s));
-lv.oninput=()=>send("movie="+lv.value);
+let busy=0,want=0;
+const pushLv=()=>{if(busy){want=1;return}busy=1;want=0;send("movie="+lv.value).finally(()=>{busy=0;if(want)pushLv()})};
+lv.oninput=pushLv;
 </script></body></html>)HTML";
 
 void sendStatus() {
-  char json[96];
-  snprintf(json, sizeof json, "{\"mode\":\"%s\",\"movie\":%u,\"scene\":\"%s\",\"version\":\"%s\"}",
-           MODE_NAMES[mode], movieLevel, SCENE_NAMES[movieSceneId], FW_VERSION);
+  char json[128];
+  snprintf(json, sizeof json, "{\"mode\":\"%s\",\"movie\":%u,\"scene\":\"%s\",\"version\":\"%s\",\"ip\":\"%s\"}",
+           MODE_NAMES[mode], movieLevel, SCENE_NAMES[movieSceneId], FW_VERSION, WiFi.localIP().toString().c_str());
   server.send(200, "application/json", json);
 }
 
 void startControlPage() {
   server.on("/", HTTP_GET, []() { server.send_P(200, "text/html", PAGE); });
   server.on("/status", HTTP_GET, sendStatus);
+  server.on("/favicon.ico", HTTP_GET, []() { server.send(204); });  // browsers ask for it; answer instantly
   server.on("/set", HTTP_POST, []() {
     if (server.hasArg("mode")) {
       String m = server.arg("mode");
@@ -374,6 +379,9 @@ void setup() {
   runSetupPortal(reset);
   WiFi.setTxPower(WIFI_TX_POWER);
   Serial.printf("[wifi] connected, IP %s\n", WiFi.localIP().toString().c_str());
+  // Wi-Fi power saving makes the board answer the control page hundreds of ms
+  // late (or time out). It is always on USB power, so keep the radio awake.
+  WiFi.setSleep(false);
   configTime(0, 0, "pool.ntp.org", "time.google.com");
   showStatus(0, 30, 0);  // green = connected
   delay(800);
